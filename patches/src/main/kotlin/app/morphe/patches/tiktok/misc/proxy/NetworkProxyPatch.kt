@@ -126,6 +126,7 @@ val networkProxyPatch = bytecodePatch(
         "lookups. HTTP and SOCKS5 both work, with or without a password. Other apps aren't " +
         "affected. Starts off. Turn it on in Hushfeed settings > " +
         "Region, then restart TikTok.",
+    default = false,
 ) {
     category("Settings")
     dependsOn(settingsPatch, sharedExtensionPatch)

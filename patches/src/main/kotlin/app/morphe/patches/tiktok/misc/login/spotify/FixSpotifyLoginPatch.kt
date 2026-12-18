@@ -51,7 +51,7 @@ val fixSpotifyLoginPatch = bytecodePatch(
     description = "Makes Add to Spotify work in the patched app. The Spotify app turns down a " +
         "patched TikTok, so you sign in on Spotify's own page instead. Works as soon as you " +
         "patch it in, with no switch.",
-    default = true,
+    default = false,
 ) {
     category("Settings")
     dependsOn(sharedExtensionPatch)

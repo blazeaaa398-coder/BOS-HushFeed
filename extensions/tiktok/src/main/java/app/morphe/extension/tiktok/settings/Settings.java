@@ -615,7 +615,7 @@ public class Settings extends BaseSettings {
      * sent. Off by default. See HideReadReceipts.
      */
     public static final BooleanSetting HIDE_READ_RECEIPTS =
-            new BooleanSetting("hide_read_receipts", FALSE);
+            new BooleanSetting("hide_read_receipts", TRUE);
     /**
      * Dispatches one message per selected chat a day at {@link #AUTO_STREAK_MINUTE},
      * so a streak with them keeps going on a day nobody opens the app. Off by default. See
@@ -2076,11 +2076,11 @@ public class Settings extends BaseSettings {
     public static final StringSetting LIVE_FEED_COUNTRIES = new StringSetting("live_feed_countries", "");
 
     // Privacy.
-    public static final BooleanSetting GHOST_MODE = new BooleanSetting("ghost_mode", FALSE);
+    public static final BooleanSetting GHOST_MODE = new BooleanSetting("ghost_mode", TRUE);
     // Stops the client's own activity status report. Off by default, and only meaningful while
     // Ghost mode is on, so it sits under that switch.
     public static final BooleanSetting GHOST_HIDE_ONLINE_STATUS =
-            new BooleanSetting("ghost_hide_online_status", FALSE, false, Setting.parent(GHOST_MODE));
+            new BooleanSetting("ghost_hide_online_status", TRUE, false, Setting.parent(GHOST_MODE));
     // One switch per report Ghost mode holds back, so a reader can keep some and let others go.
     // On by default: turning Ghost mode on still holds back all three, as it did before they existed.
     public static final BooleanSetting GHOST_HIDE_STORY_VIEWS =
@@ -2092,7 +2092,7 @@ public class Settings extends BaseSettings {
     // Holds back a LIVE room's enter request, which is what puts you on the host's viewer list
     // (#420). Off by default, like Hide online status, and read at each request, so no restart.
     public static final BooleanSetting GHOST_HIDE_LIVE_VIEWS =
-            new BooleanSetting("ghost_hide_live_views", FALSE, false, Setting.parent(GHOST_MODE));
+            new BooleanSetting("ghost_hide_live_views", TRUE, false, Setting.parent(GHOST_MODE));
     // Swaps the LIVE eye for a double tap in the room (D#359). Off by default, and read at each
     // touch and each tick of the eye, so no restart.
     public static final BooleanSetting GHOST_LIVE_DOUBLE_TAP =
@@ -2106,31 +2106,31 @@ public class Settings extends BaseSettings {
     // and read at each link, so no restart.
     public static final BooleanSetting GHOST_PRIVATE_LINKS =
             new BooleanSetting("ghost_private_links", FALSE, false, Setting.parent(GHOST_MODE));
-    public static final BooleanSetting DISABLE_ANALYTICS = new BooleanSetting("disable_analytics", FALSE);
+    public static final BooleanSetting DISABLE_ANALYTICS = new BooleanSetting("disable_analytics", TRUE);
     // Stop on-device AI profiling, in the default selection with this off. TikTok starts the
     // engine during launch, so a restart applies it.
-    public static final BooleanSetting STOP_AI_PROFILING = new BooleanSetting("stop_ai_profiling", FALSE, true);
+    public static final BooleanSetting STOP_AI_PROFILING = new BooleanSetting("stop_ai_profiling", TRUE, true);
     // One switch per device-access patch, off by default: the patches are in the default selection,
     // so TikTok reads as it ships until the reader turns a block on. Each is read at the
     // intercepted call, so none needs a restart.
-    public static final BooleanSetting BLOCK_CONTACT_LIST = new BooleanSetting("block_contact_list", FALSE);
-    public static final BooleanSetting BLOCK_INSTALLED_APPS = new BooleanSetting("block_installed_apps", FALSE);
-    public static final BooleanSetting BLOCK_LOCATION = new BooleanSetting("block_location", FALSE);
-    public static final BooleanSetting BLOCK_CLIPBOARD_READS = new BooleanSetting("block_clipboard_reads", FALSE);
+    public static final BooleanSetting BLOCK_CONTACT_LIST = new BooleanSetting("block_contact_list", TRUE);
+    public static final BooleanSetting BLOCK_INSTALLED_APPS = new BooleanSetting("block_installed_apps", TRUE);
+    public static final BooleanSetting BLOCK_LOCATION = new BooleanSetting("block_location", TRUE);
+    public static final BooleanSetting BLOCK_CLIPBOARD_READS = new BooleanSetting("block_clipboard_reads", TRUE);
     // Off by default like the blocks above. Hiding a VPN changes what TikTok reads your
     // connection as, and a blank advertising id can affect attribution the reader may want kept.
     // Both are read at the intercepted call, so neither needs a restart, and a paused build
     // answers TikTok's real value.
     public static final BooleanSetting HIDE_VPN = new BooleanSetting("hide_vpn", FALSE);
-    public static final BooleanSetting BLOCK_ADVERTISING_ID = new BooleanSetting("block_advertising_id", FALSE);
+    public static final BooleanSetting BLOCK_ADVERTISING_ID = new BooleanSetting("block_advertising_id", TRUE);
     // Native root collectors can retain an earlier answer, so a change requires a restart.
     public static final BooleanSetting HIDE_ROOT = new BooleanSetting("hide_root", FALSE, true);
-    public static final BooleanSetting BLOCK_MOTION_SENSORS = new BooleanSetting("block_motion_sensors", FALSE);
+    public static final BooleanSetting BLOCK_MOTION_SENSORS = new BooleanSetting("block_motion_sensors", TRUE);
     // Off by default for the same reason, and read at each history write, so no restart.
-    public static final BooleanSetting STOP_SEARCH_HISTORY = new BooleanSetting("stop_search_history", FALSE);
+    public static final BooleanSetting STOP_SEARCH_HISTORY = new BooleanSetting("stop_search_history", TRUE);
     // Off by default too: people use Watch history to find a video again, and the report it
     // holds back also counts views and feeds For You.
-    public static final BooleanSetting STOP_WATCH_HISTORY = new BooleanSetting("stop_watch_history", FALSE);
+    public static final BooleanSetting STOP_WATCH_HISTORY = new BooleanSetting("stop_watch_history", TRUE);
     // Off by default: it rides on the sensor patch, so turning on the sensor block is not a
     // choice about the benchmark (#64). Put into effect by BenchmarkRuns.
     public static final BooleanSetting STOP_BENCHMARK_RUNS = new BooleanSetting("stop_benchmark_runs", FALSE);

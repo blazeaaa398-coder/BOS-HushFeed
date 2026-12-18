@@ -480,8 +480,10 @@ public class PrivacySwitchesTest {
     /** The device-access blocks start off, so a read before Hushfeed has a context goes through too. */
     @Test public void beforeTheExtensionHasAContextNoDeviceReadIsBlockedWhileTheSwitchesAreOff() {
         for (var setting : deviceAccess()) {
-            assertEquals("the patch is in the default selection, so " + setting.key + " starts off",
-                    Boolean.FALSE, setting.defaultValue);
+            // BOS fork: anti-tracker blocks start on; hiding a VPN stays opt-in.
+            assertEquals("BOS default for " + setting.key,
+                    setting == Settings.HIDE_VPN ? Boolean.FALSE : Boolean.TRUE,
+                    setting.defaultValue);
         }
         assertEquals(Boolean.FALSE, Settings.CAMERA_MIC_INDICATOR.defaultValue);
         DeviceReads reads = new DeviceReads();

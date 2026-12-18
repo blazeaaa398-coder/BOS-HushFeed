@@ -60,6 +60,7 @@ val enableOpenDebugPatch = bytecodePatch(
     description = "Adds logs and reports you can save or share when something goes wrong, so " +
         "a problem is easier to report and fix. Starts off. Turn it on in Hushfeed settings > " +
         "Diagnostics.",
+    default = false,
 ) {
     category("Settings")
     dependsOn(sharedExtensionPatch, settingsPatch)

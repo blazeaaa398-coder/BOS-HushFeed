@@ -351,6 +351,7 @@ val advancedDownloadsPatch = bytecodePatch(
         "Starts off. Turn it on in " +
         "Hushfeed settings > Downloads. The save button's switch is in Feed screen > Buttons " +
         "on videos.",
+    default = false,
 ) {
     category("Downloads")
     compatibleWith(*AppCompatibilities.tiktok())

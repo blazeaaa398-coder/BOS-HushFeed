@@ -61,6 +61,9 @@ public class SearchSettingsClarityTest {
     @Test public void otherSearchControlsNameTheirOwnSurface() {
         assertRow("BEHAVIOR", "hide_search_suggestions",
                 "Hide suggestions on the search page", "search history");
+        // The page keeps the lists it loaded, so the row has to say when the switch takes hold.
+        assertRow("BEHAVIOR", "hide_search_suggestions",
+                "Hide suggestions on the search page", "Restart TikTok");
         assertRow("INBOX", "hide_inbox_search", "Hide the Inbox search button", "Inbox");
         assertRow("INTERFACE", "hide_feed_search_button",
                 "Hide the search button on the feed", "comments");
@@ -82,6 +85,21 @@ public class SearchSettingsClarityTest {
     @Test public void creationTagsNameWhatTheyHideAndLeavePlacesToTheirOwnSwitch() {
         assertRow("INTERFACE", "hide_creation_tags", "Hide effect and template tags", "CapCut");
         assertRow("INTERFACE", "hide_creation_tags", "Hide effect and template tags", "Location labels");
+    }
+
+    /** #774: searching for any of the things such a tag names finds its switch. */
+    @Test public void titleTagsNameWhatTheyHide() {
+        for (String word : new String[]{"anime", "book", "game", "Location labels"}) {
+            assertRow("INTERFACE", "hide_title_tags", "Hide film, show and game tags", word);
+        }
+    }
+
+    /** #777: the words on the label and on the buttons under a video find the switch that hides them. */
+    @Test public void theAiLabelAndTheButtonsUnderAVideoAreFoundByTheirOwnWords() {
+        assertRow("INTERFACE", "hide_ai_label", "Hide the AI label", "AI-generated media");
+        for (String word : new String[]{"Not interested", "Interested", "Follow buttons"}) {
+            assertRow("INTERFACE", "hide_feed_surveys", "Hide surveys", word);
+        }
     }
 
     @Test public void bottomSearchNamesItsStripAndExplainsSpaceRecovery() {

@@ -9,6 +9,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.packageMetadata
 import app.morphe.patches.tiktok.misc.settings.configurableBytecodePatch as bytecodePatch
@@ -162,6 +163,38 @@ internal fun Method.supporterScoreField(formatterClass: String): FieldReference?
     }
 }
 
+// Install the row hook once for the feed patch, LIVE controls, or both together (#552).
+internal val supporterScoresPatch = bytecodePatch {
+    dependsOn(sharedExtensionPatch)
+    execute {
+        val declaredBuild = packageMetadata.versionName in declaredVersions()
+        val coinFormatter = if (declaredBuild) LiveCountDisplayFingerprint.method else LiveCountDisplayFingerprint.methodOrNull
+        val scoreText = if (declaredBuild) SupporterScoreTextFingerprint.method else SupporterScoreTextFingerprint.methodOrNull
+        val scoreField = coinFormatter?.let { scoreText?.supporterScoreField(it.definingClass) }
+        if (declaredBuild && scoreField == null) {
+            throw PatchException("LIVE supporter scores: the supporters list's score text reads no score")
+        }
+        if (scoreText != null && scoreField != null) scoreText.hookSupporterScoreText(scoreField)
+        // The sheets drawn as web pages get their scores from the server themselves.
+        val pageRequest = if (declaredBuild) LivePageRequestFingerprint.method else LivePageRequestFingerprint.methodOrNull
+        val answers = pageRequest?.let {
+            if (declaredBuild) livePageAnswers(it) else runCatching { livePageAnswers(it) }.getOrNull()
+        }
+        if (answers != null) pageRequest.hookLivePageAnswers(answers)
+        // Viewer rankings gets its first list from a worker that asked before the sheet opened.
+        val saves = classDefByOrNull(PREFETCH_WORKER)?.methods?.filter { it.isPrefetchSave() }.orEmpty()
+        if (declaredBuild && saves.map { it.name }.toSet() != PREFETCH_SAVES) {
+            throw PatchException("LIVE supporter scores: the prefetch worker saves by ${saves.map { it.name }}")
+        }
+        if (saves.isNotEmpty()) {
+            mutableClassDefBy(PREFETCH_WORKER).methods.filter { it.isPrefetchSave() }.forEach { save ->
+                val list = if (declaredBuild) prefetchedList(save) else runCatching { prefetchedList(save) }.getOrNull()
+                if (list != null) save.hookPrefetchedList(list)
+            }
+        }
+    }
+}
+
 @Suppress("unused")
 val showExactCountsPatch = bytecodePatch(
     name = "Show exact counts",
@@ -170,7 +203,7 @@ val showExactCountsPatch = bytecodePatch(
     default = true,
 ) {
     category("Feed")
-    dependsOn(settingsPatch, sharedExtensionPatch)
+    dependsOn(settingsPatch, sharedExtensionPatch, supporterScoresPatch)
     compatibleWith(*AppCompatibilities.tiktok())
 
     execute {
@@ -202,16 +235,9 @@ val showExactCountsPatch = bytecodePatch(
         if (declaredBuild && liveFormatters.size !in LIVE_COUNT_FORMATTERS) {
             throw PatchException("Show exact counts: ${liveFormatters.size} LIVE count formatters")
         }
-        val scoreText = if (declaredBuild) SupporterScoreTextFingerprint.method else SupporterScoreTextFingerprint.methodOrNull
-        val scoreField = coinFormatter?.let { scoreText?.supporterScoreField(it.definingClass) }
-        if (declaredBuild && scoreField == null) {
-            throw PatchException("Show exact counts: the supporters list's score text reads no score")
-        }
-
         (formatters.map { it.method } + compactFormatters.map { it.method } + liveFormatters).forEach {
             it.hookCountFormatter()
         }
-        if (scoreText != null && scoreField != null) scoreText.hookSupporterScoreText(scoreField)
     }
 }
 

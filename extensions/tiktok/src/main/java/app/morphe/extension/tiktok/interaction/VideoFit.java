@@ -28,7 +28,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.preference.LogBufferManager;
+import app.morphe.extension.tiktok.blockauthor.FeedVisibility;
 import app.morphe.extension.tiktok.blockauthor.Reflect;
+import app.morphe.extension.tiktok.feed.SeeThroughStatusBar;
+import app.morphe.extension.tiktok.navigation.ForYouTabSettingsShortcut;
 import app.morphe.extension.tiktok.playback.SdrPlayback;
 import app.morphe.extension.tiktok.settings.Settings;
 import app.morphe.extension.tiktok.settings.SettingsStatus;
@@ -116,6 +119,105 @@ public final class VideoFit {
         return mode == Mode.FILL || mode == Mode.STRETCH || mode == Mode.BLEND || mode == Mode.KEEP_MIDDLE;
     }
 
+    /**
+     * How tall TikTok's strip of top tabs is, For You, Following and the rest, measured from the
+     * bottom of the status bar, for when no tab has been bound yet. On the S22 the strip runs
+     * from the bottom of its 75 pixel bar to 238, 163 pixels at 2.8125 a dp.
+     */
+    static final int TOP_TABS_DP = 58;
+
+    /**
+     * How much of the top of the feed's space Keep the video below the top tabs holds back for
+     * the status bar and the tabs (#647), or 0 when it holds nothing back. Fit only, and only
+     * in the main feed: an opened video, search and the profile's player have no tabs over them.
+     * The space's top is read inside the page rather than from the window, because the feed
+     * sizes the next page before it scrolls into view, and sizes a page it took out of the pager
+     * before putting it back, when the page is its own root and still holds the top it had in
+     * the pager. That top says nothing about where it goes, so it stays out too. The tabs are
+     * looked for in the activity's window, which a page out of the pager isn't in.
+     */
+    static int topReserve(View view, Mode mode, int spaceHeight) {
+        if (mode != Mode.FIT || !Settings.FIT_BELOW_TOP_TABS.get()) return 0;
+        android.app.Activity activity = activityOf(view);
+        if (!FeedVisibility.isMainFeed(activity)) return 0;
+        View pager = null;
+        int top = 0;
+        ViewParent parent = view.getParent();
+        for (int level = 0; level < CHAIN_LEVELS && parent instanceof View; level++) {
+            View above = (View) parent;
+            ViewParent next = above.getParent();
+            // The page's own top is where the pager has scrolled it to, so it stays out, and so
+            // does the top of a page out of the pager (#647).
+            if (scrollsPages(next)) {
+                pager = (View) next;
+                break;
+            }
+            if (next == null) break;
+            top += above.getTop();
+            parent = next;
+        }
+        View measured = pager != null ? pager : view;
+        if (pager != null) {
+            int[] at = new int[2];
+            pager.getLocationInWindow(at);
+            top += at[1];
+        }
+        return topReserve(topTabsBottom(activity, measured), top, spaceHeight);
+    }
+
+    /** How far down {@code activity}'s window TikTok's strip of top tabs ends. {@code measured} is a view in it. */
+    public static int topTabsBottom(android.app.Activity activity, View measured) {
+        float density = measured.getResources().getDisplayMetrics().density;
+        int guess = SeeThroughStatusBar.statusBarHeight(measured) + Math.round(TOP_TABS_DP * density);
+        View window = activity.getWindow() != null ? activity.getWindow().getDecorView() : measured;
+        return tabsBottom(ForYouTabSettingsShortcut.shownTopTab(window), guess);
+    }
+
+    /**
+     * How far down the window TikTok's strip of top tabs ends, read from a tab it bound: the
+     * lowest bottom of the tab and the views around it that are still strip sized, short of a
+     * quarter of the window, so the page holding the strip stays out. {@code guess} when no tab
+     * shows.
+     */
+    static int tabsBottom(View tab, int guess) {
+        if (tab == null) return guess;
+        int limit = tab.getRootView().getHeight() / 4;
+        int bottom = 0;
+        int[] at = new int[2];
+        View strip = tab;
+        while (strip != null && strip.getHeight() > 0 && strip.getHeight() < limit) {
+            strip.getLocationInWindow(at);
+            bottom = Math.max(bottom, at[1] + strip.getHeight());
+            ViewParent up = strip.getParent();
+            strip = up instanceof View ? (View) up : null;
+        }
+        return bottom > 0 ? bottom : guess;
+    }
+
+    /**
+     * What's held back of a space starting {@code top} pixels down the window, for tabs ending
+     * {@code tabs} down it: the part of the tabs over the space. Nothing past a quarter of the
+     * space, which would mean the space isn't the feed's page at all.
+     */
+    static int topReserve(int tabs, int top, int spaceHeight) {
+        int reserve = tabs - Math.max(0, top);
+        return reserve > 0 && reserve < spaceHeight / 4 ? reserve : 0;
+    }
+
+    /** Whether a video this tall, centred in the whole space, has its top under the tabs. */
+    static boolean underTabs(int reserve, int height, int spaceHeight) {
+        return reserve > 0 && (spaceHeight - height) / 2 < reserve;
+    }
+
+    private static android.app.Activity activityOf(View view) {
+        Context context = view.getContext();
+        while (context instanceof android.content.ContextWrapper) {
+            if (context instanceof android.app.Activity) return (android.app.Activity) context;
+            context = ((android.content.ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
     /** Whether the mode changes the video's shape, which the cover then has to follow. */
     static boolean reshapes(Mode mode) {
         return mode == Mode.STRETCH || mode == Mode.BLEND || mode == Mode.KEEP_MIDDLE;
@@ -195,6 +297,8 @@ public final class VideoFit {
      * cell being sized, and only while a switch is on.
      */
     private static final ThreadLocal<Boolean> NOT_A_VIDEO = new ThreadLocal<>();
+    /** Results for a tall video whose offset was taken off, two or more for each video. */
+    private static final AtomicLong MIDDLED = new AtomicLong();
     /** Results handed back unchanged because the post wasn't a video. */
     private static final AtomicLong PHOTOS = new AtomicLong();
 
@@ -208,10 +312,23 @@ public final class VideoFit {
      */
     public static void cellPost(Object post) {
         try {
-            NOT_A_VIDEO.set(mode() != Mode.LEAVE_ALONE && notAVideo(post) ? Boolean.TRUE : null);
+            boolean photo = (mode() != Mode.LEAVE_ALONE || WideVideo.wanted() || Settings.CENTER_TALL_VIDEOS.get())
+                    && notAVideo(post);
+            NOT_A_VIDEO.set(photo ? Boolean.TRUE : null);
+            WideVideo.post(photo ? null : post);
         } catch (Throwable failure) {
             NOT_A_VIDEO.remove();
+            WideVideo.post(null);
             Logger.printException(() -> "Could not tell whether the post is a video", failure);
+        }
+    }
+
+    /** Called by the feed cell's adaption component when the video's first frame is on screen. */
+    public static void firstFrame(Object post) {
+        try {
+            WideVideo.firstFrame(post);
+        } catch (Throwable failure) {
+            Logger.printException(() -> "Could not draw the wide video's backdrop", failure);
         }
     }
 
@@ -236,9 +353,87 @@ public final class VideoFit {
      * to write and the copy is what the class offers for exactly that.
      *
      * <p>Anything that cannot be read or does not add up hands TikTok's own result back.
+     *
+     * <p>A tall video left at TikTok's size is put in the middle of its space with Center tall
+     * videos on. A landscape or square one is then moved and given its backdrop by
+     * {@link WideVideo}, whichever size it ended up with.
      */
     public static Object fitted(View view, Object result) {
         if (view == null || result == null) return result;
+        Object sized = sized(view, result);
+        try {
+            notePicture(view, sized);
+            if (sized == result) {
+                Object middle = middled(view, result);
+                if (middle != null) return middle;
+            }
+            // An offset worked out here for a view its container can't centre counts from the top.
+            return WideVideo.placed(view, sized, sized != result && !centred(view));
+        } catch (Exception exception) {
+            Logger.printException(() -> "Could not place the video", exception);
+            return sized;
+        }
+    }
+
+    /**
+     * TikTok's own result for a tall video with the offset down taken off, or null to leave it as
+     * it is (#796). TikTok moves a 9:16 video by half the room it leaves, up to the top of its
+     * space on most phones and down to the bottom on some, and its offsets count from the middle.
+     * One taller than its space is cropped, and there the offset picks which part shows.
+     */
+    private static Object middled(View view, Object result) {
+        if (!Settings.CENTER_TALL_VIDEOS.get() || Boolean.TRUE.equals(NOT_A_VIDEO.get())) return null;
+        report();
+        Object down = Reflect.invoke(result, "getTranslateY");
+        if (!(down instanceof Float) || (Float) down == 0f) return null;
+        int width = size(result, "getWidth");
+        int height = size(result, "getHeight");
+        int picture = WideVideo.pictureHeight(result, width, height);
+        if (width <= 0 || picture <= width || !leavesRoom(view, result, picture, (Float) down)) return null;
+        Object across = Reflect.invoke(result, "getTranslateX");
+        Object middle = copyOf(result, width, height, across instanceof Float ? (Float) across : null, 0f);
+        if (middle != null) MIDDLED.incrementAndGet();
+        return middle;
+    }
+
+    /**
+     * Whether the picture is shorter than the space TikTok placed it in. The result says how tall
+     * that is. The views above the video don't yet: a page taken over from a shorter video keeps
+     * that one's height until it's laid out again, 1660 for 2061 on the S22. A result without the
+     * number is one TikTok made for the cover's frames, and it only moves a picture up when that
+     * leaves room.
+     */
+    private static boolean leavesRoom(View view, Object result, int picture, float down) {
+        Object operator = Reflect.invoke(result, "getResultOperator");
+        Object space = operator == null ? null : Reflect.invoke(operator, "getAdjustContainerHeight");
+        if (space instanceof Float && (Float) space > 0f) return picture < (Float) space;
+        return down < 0f || picture < containerHeight(view);
+    }
+
+    /**
+     * Video views taller than the picture in them, with the height each was given and the picture's,
+     * for the switches that take the blanks around it, which have to know a short picture from one
+     * that fills its view.
+     */
+    private static final Map<View, int[]> PICTURES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static void notePicture(View view, Object result) {
+        int height = Settings.SEE_THROUGH_BOTTOM_BAR.get() || Settings.SEE_THROUGH_STATUS_BAR.get()
+                || Settings.HIDE_STATUS_BAR.get() || Settings.COLLAPSE_BOTTOM_BAR.get()
+                ? size(result, "getHeight") : 0;
+        int picture = height <= 0 ? 0 : WideVideo.pictureHeight(result, size(result, "getWidth"), height);
+        if (picture > 0 && picture < height) PICTURES.put(view, new int[]{height, picture});
+        else PICTURES.remove(view);
+    }
+
+    /** How tall the picture in a video view is: the view's height, unless TikTok left bars inside it. */
+    public static int pictureHeight(View view) {
+        int height = view.getHeight();
+        int[] noted = PICTURES.get(view);
+        return noted != null && noted[0] == height ? noted[1] : height;
+    }
+
+    private static Object sized(View view, Object result) {
         try {
             // The switches before the reads: this runs twice for every video the feed binds, off
             // is the default, and the reflection below is only worth paying for with one on.
@@ -254,20 +449,28 @@ public final class VideoFit {
             int containerWidth = containerWidth(view);
             int containerHeight = containerHeight(view);
             if (containerWidth <= 0 || containerHeight <= 0) return untouched(view, result);
-            if (!wants(mode, videoWidth, videoHeight, containerWidth, containerHeight)) {
-                note("feed", mode, view, videoWidth, videoHeight, containerWidth, containerHeight, LEAVE, LEAVE);
+            // Below the top tabs (#647): the space starts where the tabs end, and a video that
+            // fits the window but not that space is fitted to it.
+            int reserve = topReserve(view, mode, containerHeight);
+            int room = containerHeight - reserve;
+            String cell = reserve > 0 ? "feed below the top tabs" : "feed";
+            boolean resize = wants(mode, videoWidth, videoHeight, containerWidth, room);
+            int width = resize ? widthFor(mode, videoWidth, videoHeight, containerWidth, room) : videoWidth;
+            int height = resize ? heightFor(mode, videoWidth, videoHeight, containerWidth, room) : videoHeight;
+            if (!resize && !underTabs(reserve, height, containerHeight)) {
+                note(cell, mode, view, videoWidth, videoHeight, containerWidth, room, LEAVE, LEAVE);
                 return untouched(view, result);
             }
-            int width = widthFor(mode, videoWidth, videoHeight, containerWidth, containerHeight);
-            int height = heightFor(mode, videoWidth, videoHeight, containerWidth, containerHeight);
-            // Centred by the layout when the container can do it, and by the offsets otherwise.
+            // Centred by the layout when the container can do it, and by the offsets otherwise,
+            // then moved down by half the part held back, which centres it in the room under it.
             boolean centred = centre(view);
-            float[] offsets = centred
-                    ? new float[]{0f, 0f} : offsets(width, height, containerWidth, containerHeight);
-            Object copy = copyOf(result, width, height, offsets);
+            float shift = reserve / 2f;
+            float[] offsets = centred ? new float[]{0f, shift} : offsets(width, height, containerWidth, room);
+            if (!centred) offsets[1] += reserve;
+            Object copy = copyOf(result, width, height, offsets[0], offsets[1]);
             if (copy == null) return untouched(view, result);
-            note("feed", mode, view, videoWidth, videoHeight, containerWidth, containerHeight, width, height);
-            if (centred) watch(view, videoWidth, videoHeight, width, height);
+            note(cell, mode, view, videoWidth, videoHeight, containerWidth, room, width, height);
+            if (centred) watch(view, true, videoWidth, videoHeight, width, height, shift);
             shapeCover(view, reshapes(mode));
             warpFor(mode, view, videoWidth, videoHeight, width, height);
             return copy;
@@ -278,18 +481,16 @@ public final class VideoFit {
     }
 
     /**
-     * The result again at the given size, with no offsets: the offsets are what centre a video
-     * that is larger than the window, and one that fits has nothing hanging over an edge. The
-     * operator travels across unchanged. Null when the class has no {@code copy} of the shape a
-     * data class generates, which is what says the result is not one this knows how to remake.
+     * The result again at the given size and offsets. The operator travels across unchanged. Null
+     * when the class has no {@code copy} of the shape a data class generates, which is what says
+     * the result is not one this knows how to remake.
      */
-    private static Object copyOf(Object result, int width, int height, float[] offsets) {
+    static Object copyOf(Object result, int width, int height, Float across, Float down) {
         Method copy = copyMethodOf(result.getClass());
         if (copy == null) return null;
         Object operator = Reflect.invoke(result, "getResultOperator");
         try {
-            return copy.invoke(result, width, height,
-                    Float.valueOf(offsets[0]), Float.valueOf(offsets[1]), operator);
+            return copy.invoke(result, width, height, across, down, operator);
         } catch (Exception exception) {
             Logger.printException(() -> "Could not copy the adaption result", exception);
             return null;
@@ -347,6 +548,13 @@ public final class VideoFit {
         frame.gravity = Gravity.CENTER;
         view.setLayoutParams(frame);
         return true;
+    }
+
+    /** Whether the view's container centres it. */
+    private static boolean centred(View view) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        return params instanceof FrameLayout.LayoutParams
+                && ((FrameLayout.LayoutParams) params).gravity == Gravity.CENTER;
     }
 
     /**
@@ -478,28 +686,53 @@ public final class VideoFit {
     // over again once the layout catches up, because its own result hasn't changed, so the space
     // around a fitted video is watched, and a new size works the fit out again from TikTok's size.
 
+    /** How many of the offsets a view was given are told from TikTok's own. */
+    private static final int OFFSETS_KEPT = 8;
+
     /** What a fitted video was given, and the space and TikTok size it was worked out from. */
     static final class Watch implements View.OnLayoutChangeListener {
         // Both weak: the watch is kept in a map keyed weakly by the video, and the space holds
         // the video, so a strong reference to either would keep the entry alive for good.
         final WeakReference<View> video;
         final WeakReference<View> space;
+        /** The feed cell's video, which may sit below the top tabs; the story cell's never does. */
+        final boolean feed;
         final int videoWidth;
         final int videoHeight;
         int width;
         int height;
+        /** How far down the result moved the video to sit below the top tabs, or 0. */
+        float shift;
+        /** Where {@link WideVideo} puts the video in its range, and how far that moved it. */
+        float place;
+        float drift;
         int spaceWidth;
         int spaceHeight;
+        /** The offsets this gave the view of late, to tell them from one that's TikTok's own. */
+        final List<Float> given;
 
-        Watch(View video, View space, int videoWidth, int videoHeight, int width, int height) {
+        Watch(View video, View space, boolean feed, int videoWidth, int videoHeight, int width, int height,
+              float shift, List<Float> given) {
             this.video = new WeakReference<>(video);
             this.space = new WeakReference<>(space);
+            this.feed = feed;
             this.videoWidth = videoWidth;
             this.videoHeight = videoHeight;
             this.width = width;
             this.height = height;
+            this.shift = shift;
             this.spaceWidth = space.getWidth();
             this.spaceHeight = space.getHeight();
+            this.given = given;
+            gave();
+        }
+
+        /** Notes the offset the video has now as one from here. */
+        void gave() {
+            float offset = shift + drift;
+            if (given.contains(offset)) return;
+            if (given.size() >= OFFSETS_KEPT) given.remove(0);
+            given.add(offset);
         }
 
         @Override
@@ -523,14 +756,32 @@ public final class VideoFit {
     private static final Map<View, Watch> WATCHES = Collections.synchronizedMap(new WeakHashMap<>());
 
     /** Watches the space a centred video was just fitted in, in place of any earlier watch on it. */
-    private static void watch(View view, int videoWidth, int videoHeight, int width, int height) {
+    private static void watch(View view, boolean feed, int videoWidth, int videoHeight, int width, int height,
+                              float shift) {
         ViewParent parent = view.getParent();
         if (!(parent instanceof View)) return;
+        Watch before = WATCHES.get(view);
         unwatch(view);
         View space = (View) parent;
-        Watch watch = new Watch(view, space, videoWidth, videoHeight, width, height);
+        Watch watch = new Watch(view, space, feed, videoWidth, videoHeight, width, height, shift,
+                before != null ? before.given : new ArrayList<>());
         space.addOnLayoutChangeListener(watch);
         WATCHES.put(view, watch);
+    }
+
+    /** {@link WideVideo} moved the video just fitted by {@code drift} on top of the fit's own offset. */
+    static void drifted(View view, float place, float drift) {
+        Watch watch = WATCHES.get(view);
+        if (watch == null) return;
+        watch.place = place;
+        watch.drift = drift;
+        watch.gave();
+    }
+
+    /** Whether a switch here gave {@code view} a size of its own, worked out from the space around it. */
+    public static boolean resized(View view) {
+        Watch watch = WATCHES.get(view);
+        return watch != null && (watch.width != watch.videoWidth || watch.height != watch.videoHeight);
     }
 
     private static void unwatch(View view) {
@@ -562,20 +813,52 @@ public final class VideoFit {
             if (spaceWidth <= 0 || spaceHeight <= 0) return;
             watch.spaceWidth = spaceWidth;
             watch.spaceHeight = spaceHeight;
-            boolean change = wants(mode, watch.videoWidth, watch.videoHeight, spaceWidth, spaceHeight);
-            int width = change ? widthFor(mode, watch.videoWidth, watch.videoHeight, spaceWidth, spaceHeight) : watch.videoWidth;
-            int height = change ? heightFor(mode, watch.videoWidth, watch.videoHeight, spaceWidth, spaceHeight) : watch.videoHeight;
-            if (width == params.width && height == params.height) return;
-            params.width = width;
-            params.height = height;
-            view.setLayoutParams(params);
+            int reserve = watch.feed ? topReserve(view, mode, spaceHeight) : 0;
+            int room = spaceHeight - reserve;
+            boolean change = wants(mode, watch.videoWidth, watch.videoHeight, spaceWidth, room);
+            int width = change ? widthFor(mode, watch.videoWidth, watch.videoHeight, spaceWidth, room) : watch.videoWidth;
+            int height = change ? heightFor(mode, watch.videoWidth, watch.videoHeight, spaceWidth, room) : watch.videoHeight;
+            float shift = change || underTabs(reserve, height, spaceHeight) ? reserve / 2f : 0f;
+            float drift = WideVideo.shift(watch.place, width, height, WideVideo.top(height, spaceHeight, shift, false),
+                    spaceHeight, view.getResources().getDisplayMetrics().density);
+            boolean moved = shift + drift != watch.shift + watch.drift
+                    && view.getTranslationY() == watch.shift + watch.drift;
+            // Over the comments TikTok has the video somewhere else, and asks for this at the close.
+            watch.shift = shift;
+            watch.drift = drift;
+            watch.gave();
+            if (width == params.width && height == params.height && !moved) return;
+            if (moved) view.setTranslationY(shift + drift);
+            if (width != params.width || height != params.height) {
+                params.width = width;
+                params.height = height;
+                view.setLayoutParams(params);
+            }
             watch.width = width;
             watch.height = height;
             warpFor(change ? mode : Mode.LEAVE_ALONE, view, watch.videoWidth, watch.videoHeight, width, height);
             note("after the space changed", mode, view, watch.videoWidth, watch.videoHeight,
-                    spaceWidth, spaceHeight, width, height);
+                    spaceWidth, room, width, height);
         } catch (Throwable failure) {
             Logger.printException(() -> "Could not fit the video to its new space", failure);
+        }
+    }
+
+    /**
+     * Where a fitted video stands with its comments closed. TikTok reads the offset off the view
+     * once, the first time the comments move it, and goes back to that at every close. The blank
+     * over the video is gone by then and the fit worked out again for the taller space, so the
+     * video came back lower than it was and stayed there (S22, 2026-12-23: 119 for 81.5).
+     * {@code remembered} is what TikTok read; an offset that never came from here stays.
+     */
+    public static float restingOffset(View view, float remembered) {
+        try {
+            Watch watch = view != null ? WATCHES.get(view) : null;
+            if (watch == null || remembered != 0f && !watch.given.contains(remembered)) return remembered;
+            return watch.shift + watch.drift;
+        } catch (Throwable failure) {
+            Logger.printException(() -> "Could not tell where a fitted video stands", failure);
+            return remembered;
         }
     }
 
@@ -619,7 +902,7 @@ public final class VideoFit {
                     ? new float[]{0f, 0f} : offsets(width, height, containerWidth, containerHeight);
             LAST.set(new Fitted(result, height, offsets));
             note("story", mode, view, videoWidth, videoHeight, containerWidth, containerHeight, width, height);
-            if (centred) watch(view, videoWidth, videoHeight, width, height);
+            if (centred) watch(view, false, videoWidth, videoHeight, width, height, 0f);
             shapeCover(view, reshapes(mode));
             warpFor(mode, view, videoWidth, videoHeight, width, height);
             return width;
@@ -672,7 +955,7 @@ public final class VideoFit {
         return fitted != null && result != null && fitted.result == result ? fitted : null;
     }
 
-    private static int size(Object result, String getter) {
+    static int size(Object result, String getter) {
         if (result == null) return 0;
         Object value = Reflect.invoke(result, getter);
         return value instanceof Integer ? (Integer) value : 0;
@@ -832,7 +1115,7 @@ public final class VideoFit {
      * How many levels up to look for something that has been measured. The video sits a
      * couple of frames inside the cell, and past that the answer stops being the cell.
      */
-    private static final int LEVELS = 4;
+    static final int LEVELS = 4;
 
     /**
      * The window the video has to fit in. The nearest laid out ancestor is the cell, which
@@ -846,7 +1129,7 @@ public final class VideoFit {
         return metrics(view, true);
     }
 
-    private static int containerHeight(View view) {
+    static int containerHeight(View view) {
         int height = measuredAncestor(view, false);
         if (height > 0) return height;
         return metrics(view, false);
@@ -905,10 +1188,7 @@ public final class VideoFit {
     private static void note(String cell, Mode mode, View view, int videoWidth, int videoHeight,
                              int spaceWidth, int spaceHeight, int width, int height) {
         try {
-            if (!reporting) {
-                reporting = true;
-                LogBufferManager.registerReportSection(Report.INSTANCE);
-            }
+            report();
             String label = mode == Mode.FIT ? "Fit" : mode == Mode.FILL ? "Fill"
                     : mode == Mode.BLEND ? "Crop and stretch"
                     : mode == Mode.KEEP_MIDDLE ? "Keep the middle" : "Stretch";
@@ -929,6 +1209,13 @@ public final class VideoFit {
         } catch (Throwable ignored) {
             // A decision missing from the report beats a layout pass that throws.
         }
+    }
+
+    /** Puts the section in the diagnostic report, once a switch here has had a video to look at. */
+    private static void report() {
+        if (reporting) return;
+        reporting = true;
+        LogBufferManager.registerReportSection(Report.INSTANCE);
     }
 
     /** Each view above the video with its size, up to the page the feed scrolls, then the window. */
@@ -996,7 +1283,11 @@ public final class VideoFit {
                 lines.add("Fill a tall screen instead: on"
                         + (tallWindow() ? ", this window is tall" : ", this window is squarish"));
             }
+            if (Settings.FIT_BELOW_TOP_TABS.savedValue()) lines.add("Keep the video below the top tabs: on");
             if (Settings.FILL_WIDE_VIDEOS.savedValue()) lines.add("Fill wide videos too: on");
+            if (Settings.CENTER_TALL_VIDEOS.savedValue()) {
+                lines.add("Center tall videos: on, " + MIDDLED.get() + " checks moved one to the middle");
+            }
             if ((fit || fill || stretch || blend || middle) && mode() == Mode.LEAVE_ALONE) {
                 lines.add("Hushfeed is paused, so videos keep TikTok's size");
             } else if (middle && mode() == Mode.BLEND && !blend) {
@@ -1031,6 +1322,8 @@ public final class VideoFit {
         RESIZED.set(0);
         LEFT.set(0);
         PHOTOS.set(0);
+        MIDDLED.set(0);
         NOT_A_VIDEO.remove();
+        WideVideo.resetForTests();
     }
 }

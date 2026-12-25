@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -56,7 +57,7 @@ public class PageUnderBarTest {
         Context context = RuntimeEnvironment.getApplication();
         Utils.setContext(context);
         VideoOverlayHider.resolveForTests("view_rootview", CELL_ID);
-        VideoOverlayHider.resolveForTests("48.2.1:q49", BAR_ID);
+        VideoOverlayHider.resolveForTests("48.3.3:q7i", BAR_ID);
         SeeThroughBottomBar.reset();
         Settings.SEE_THROUGH_BOTTOM_BAR.save(true);
         Settings.FLOATING_BOTTOM_BAR.save(true);
@@ -69,7 +70,7 @@ public class PageUnderBarTest {
         Settings.FLOATING_BOTTOM_BAR.save(false);
         SeeThroughBottomBar.reset();
         VideoOverlayHider.resolveForTests("view_rootview", 0);
-        VideoOverlayHider.resolveForTests("48.2.1:q49", 0);
+        VideoOverlayHider.resolveForTests("48.3.3:q7i", 0);
     }
 
     /** The main window: host, mask, the frame the pages hang in, and the tab bar over it. */
@@ -425,6 +426,171 @@ public class PageUnderBarTest {
         }
     }
 
+    /**
+     * Favorites on the user's own profile keeps 58 dp free at its bottom, where the bar is 49 dp
+     * tall. Ending 9 dp over the bar, it was taken for a page that has nothing to do with it, and
+     * its grid stopped at a band behind the tabs while the profile's other grids ran on (#788).
+     * The profile's header scrolls away before the grid does. With it back, the page hangs below
+     * the screen, and the grid keeps the room it had instead of that much more.
+     */
+    @Test
+    public void favoritesOnTheProfileRunsOnUnderTheBarWithTheHeaderAwayOrBack() {
+        Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            // The frame ends with the bar, as on the phone: the page's bottom is 9 dp above the bar's top.
+            int kept = BAR + Math.round(9 * activity.getResources().getDisplayMetrics().density);
+            Window window = new Window(activity, 0);
+            FrameLayout profile = window.page(activity, 0);
+            FrameLayout tab = new FrameLayout(activity);
+            profile.addView(tab, new FrameLayout.LayoutParams(MATCH, MATCH));
+            LinearLayout favorites = new LinearLayout(activity);
+            favorites.setOrientation(LinearLayout.VERTICAL);
+            FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(MATCH, MATCH);
+            place.bottomMargin = kept;
+            tab.addView(favorites, place);
+            favorites.addView(new View(activity), new LinearLayout.LayoutParams(MATCH, 113));
+            View[] last = new View[1];
+            ScrollView grid = list(activity, last);
+            favorites.addView(grid, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+            window.show(activity);
+
+            window.settle(activity);
+            assertEquals("Favorites still stops over the bar", tab.getHeight(), favorites.getBottom());
+            int pillTop = window.bar.getTop() - window.rise();
+            int room = window.frame.getHeight() - pillTop;
+            assertEquals(room, grid.getPaddingBottom());
+            assertFalse(grid.getClipToPadding());
+            assertEquals("the last row can't scroll up clear of the pill", pillTop,
+                    lastRowBottomScrolledDown(grid, last[0]));
+            assertEquals("the strip still covers the grid", 0, window.strip());
+
+            profile.scrollTo(0, -800);
+            window.settle(activity);
+            assertEquals("the header coming back gave the grid more room", room, grid.getPaddingBottom());
+            assertEquals(tab.getHeight(), favorites.getBottom());
+            profile.scrollTo(0, 0);
+            window.settle(activity);
+            assertEquals(room, grid.getPaddingBottom());
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals("TikTok's own room didn't come back", tab.getHeight() - kept, favorites.getBottom());
+            assertEquals(0, grid.getPaddingBottom());
+            assertTrue(grid.getClipToPadding());
+        }
+    }
+
+    /**
+     * The profile's pages hang in a column of TikTok's own that scrolls the header away, and it says
+     * it can scroll while the header is gone or the grid has more. It was taken for the page's list,
+     * so Favorites' grid was never found and still stopped at a white band (#788, S22 2026-12-23).
+     */
+    @Test
+    public void favoritesInTheProfilesScrollingColumnRunsOnUnderTheBar() {
+        Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            int kept = BAR + Math.round(9 * activity.getResources().getDisplayMetrics().density);
+            Window window = new Window(activity, 0);
+            FrameLayout profile = window.page(activity, 0);
+            View[] last = new View[1];
+            ScrollView grid = list(activity, last);
+            HeaderColumn column = new HeaderColumn(activity, grid);
+            profile.addView(column, new FrameLayout.LayoutParams(MATCH, MATCH));
+            FrameLayout tab = new FrameLayout(activity);
+            column.addView(tab, new LinearLayout.LayoutParams(MATCH, 2181));
+            LinearLayout favorites = new LinearLayout(activity);
+            favorites.setOrientation(LinearLayout.VERTICAL);
+            FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(MATCH, MATCH);
+            place.bottomMargin = kept;
+            tab.addView(favorites, place);
+            favorites.addView(new View(activity), new LinearLayout.LayoutParams(MATCH, 113));
+            favorites.addView(grid, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+            window.show(activity);
+            window.settle(activity);
+            assertEquals("a page that hangs below the screen moved", tab.getHeight() - kept, favorites.getBottom());
+
+            column.scrollTo(0, HeaderColumn.HEADER);
+            assertTrue(column.canScrollVertically(-1));
+            window.settle(activity);
+            assertEquals("Favorites still stops over the bar", tab.getHeight(), favorites.getBottom());
+            int pillTop = window.bar.getTop() - window.rise();
+            assertEquals(window.frame.getHeight() - pillTop, grid.getPaddingBottom());
+            assertEquals("the last row can't scroll up clear of the pill", pillTop + HeaderColumn.HEADER,
+                    lastRowBottomScrolledDown(grid, last[0]));
+            assertEquals("the column was taken for the list", 0, column.getPaddingBottom());
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals("TikTok's own room didn't come back", tab.getHeight() - kept, favorites.getBottom());
+            assertEquals(0, grid.getPaddingBottom());
+        }
+    }
+
+    /**
+     * The profile's column is as high as its header and its pages together, laid out on below the
+     * screen, and scrolls by itself. Its bottom was 800 px under the screen on the S22 (2026-12-23),
+     * so with the header away Favorites' grid counted as a row of it and stopped at the white band
+     * (#788). A long bio makes the column higher still, the page no smaller.
+     */
+    @Test
+    public void favoritesRunsOnWithTheColumnLaidOutBelowTheScreen() {
+        Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+        for (int header : new int[] {818, 1700}) {
+            try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+                Activity activity = controller.get();
+                Utils.setContext(activity);
+                int kept = BAR + Math.round(9 * activity.getResources().getDisplayMetrics().density);
+                Window window = new Window(activity, 0);
+                FrameLayout profile = window.page(activity, 0);
+                View[] last = new View[1];
+                ScrollView grid = list(activity, last);
+                // 18 px of the header stay, as on the phone.
+                int pages = 2181 - 124 - 18;
+                HeaderColumn column = new HeaderColumn(activity, grid, header, header - 18);
+                FrameLayout.LayoutParams below = new FrameLayout.LayoutParams(MATCH, header + pages);
+                below.topMargin = 124;
+                profile.addView(column, below);
+                FrameLayout tab = new FrameLayout(activity);
+                column.addView(tab, new LinearLayout.LayoutParams(MATCH, pages));
+                LinearLayout favorites = new LinearLayout(activity);
+                favorites.setOrientation(LinearLayout.VERTICAL);
+                FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(MATCH, MATCH);
+                place.bottomMargin = kept;
+                tab.addView(favorites, place);
+                favorites.addView(new View(activity), new LinearLayout.LayoutParams(MATCH, 113));
+                favorites.addView(grid, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+                window.show(activity);
+                window.settle(activity);
+                assertEquals(header + pages, column.getHeight());
+                assertEquals("a page that hangs below the screen moved", pages - kept, favorites.getBottom());
+
+                column.scrollTo(0, header - 18);
+                window.settle(activity);
+                String over = "over a header of " + header;
+                assertEquals("Favorites still stops over the bar, " + over, pages, favorites.getBottom());
+                int pillTop = window.bar.getTop() - window.rise();
+                int room = window.frame.getHeight() - pillTop;
+                assertEquals(over, room, grid.getPaddingBottom());
+                assertEquals("the last row can't scroll up clear of the pill, " + over, pillTop + header - 18,
+                        lastRowBottomScrolledDown(grid, last[0]));
+                assertEquals("the column was taken for the list", 0, column.getPaddingBottom());
+                assertEquals("the strip still covers the grid", 0, window.strip());
+
+                column.scrollTo(0, 0);
+                window.settle(activity);
+                assertEquals(over, room, grid.getPaddingBottom());
+                column.scrollTo(0, header - 18);
+                window.settle(activity);
+                assertEquals(over, pages, favorites.getBottom());
+                assertEquals(over, room, grid.getPaddingBottom());
+            }
+        }
+    }
+
     /** A list that ends well above the bar has nothing under it, and stays as it is. */
     @Test
     public void aListThatStopsAboveTheBarIsLeftAlone() {
@@ -448,7 +614,7 @@ public class PageUnderBarTest {
     }
 
     /**
-     * The user's own profile runs on under the bar by TikTok's own layout on 48.2.1, its grid
+     * The user's own profile runs on under the bar by TikTok's own layout on 48.3.3, its grid
      * reaching the frame's bottom with no room kept for the tabs. The strip the pill stands in
      * drew a band across the grid there (#582), with Pages under the bar off or on.
      */
@@ -474,6 +640,245 @@ public class PageUnderBarTest {
             assertEquals("a band runs across the grid under the pill", 0, window.strip());
             assertEquals("TikTok's own page was moved", 0, grid.getPaddingBottom());
             assertEquals(0, ((ViewGroup.MarginLayoutParams) grid.getLayoutParams()).bottomMargin);
+        }
+    }
+
+    /**
+     * The same profile with the bar see-through: its grid showed under the tabs and around the
+     * pill as though Pages under the bar were on, with the switch off (#582). Off, the bar is
+     * filled the color around it, pill or clear bar, so the grid stops at the bar the way other
+     * pages do. On, the grid runs on under the tabs.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPageThatRunsUnderTheBarByItselfStaysBehindTheBarWithTheSwitchOff() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            Window window = new Window(activity);
+            FrameLayout page = window.page(activity, 0);
+            ScrollView grid = list(activity, new View[1]);
+            grid.getChildAt(0).setBackgroundColor(Color.RED);
+            page.addView(grid, new FrameLayout.LayoutParams(MATCH, MATCH));
+            window.show(activity);
+
+            window.settle(activity);
+            int rise = window.rise();
+            assertTrue(rise > 0);
+            int barTop = window.bar.getTop();
+            int middle = barTop + BAR / 2;
+            assertEquals("the grid shows beside the pill with Pages under the bar off", Color.BLACK,
+                    pixel(window, 4, middle));
+            assertEquals("the grid shows in the strip the pill stands in", Color.BLACK,
+                    pixel(window, 4, barTop - rise / 2));
+            assertEquals("the grid above the pill is covered", Color.RED, pixel(window, 4, barTop - rise - 4));
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+            window.settle(activity);
+            assertEquals("the grid doesn't run on under the tabs with the switch on", Color.RED,
+                    pixel(window, 4, middle));
+            assertEquals(Color.RED, pixel(window, 4, barTop - rise / 2));
+
+            // The clear bar with no pill does the same.
+            Settings.FLOATING_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals(Color.RED, pixel(window, 4, middle));
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals("the grid shows through the clear bar with Pages under the bar off", Color.BLACK,
+                    pixel(window, 4, middle));
+        }
+    }
+
+    /**
+     * TikTok paints its bar for the page it moves to, white on a light Profile and black on
+     * Friends, and Android repaints a background that is a ColorDrawable in place. The clear one
+     * was one, so with Pages under the bar on, every page but the feed ended in a solid band
+     * behind the tabs (#776). The color is kept as TikTok's own, for the fill and for the way back.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tiktokPaintingItsBarForAPageLeavesTheClearBarClear() {
+        paintsItsBarOver(false);
+    }
+
+    /** The clear bar with the lens on the selected tab is painted over the same way (#776). */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tiktokPaintingItsBarForAPageLeavesTheClearBarWithTheLensClear() {
+        paintsItsBarOver(true);
+    }
+
+    private static void paintsItsBarOver(boolean lens) {
+        Settings.FLOATING_BOTTOM_BAR.save(false);
+        Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+        Settings.GLASS_TAB_LENS.save(lens);
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            Window window = new Window(activity);
+            FrameLayout page = window.page(activity, 0);
+            ScrollView grid = list(activity, new View[1]);
+            grid.getChildAt(0).setBackgroundColor(Color.RED);
+            page.addView(grid, new FrameLayout.LayoutParams(MATCH, MATCH));
+            window.show(activity);
+            window.settle(activity);
+            int middle = window.bar.getTop() + BAR / 2;
+            assertEquals(Color.RED, pixel(window, 4, middle));
+
+            window.bar.setBackgroundColor(Color.WHITE);
+            assertEquals("the bar was painted over the page before the next pass", Color.RED,
+                    pixel(window, 4, middle));
+            window.settle(activity);
+            assertEquals("TikTok's bar color covers the page", Color.RED, pixel(window, 4, middle));
+
+            // The page stops at the bar again: the band under the tabs is the color TikTok asked for.
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals("the bar isn't filled TikTok's own color", Color.WHITE, pixel(window, 4, middle));
+            window.bar.setBackgroundColor(Color.BLUE);
+            window.settle(activity);
+            assertEquals("the fill kept the color of the page before", Color.BLUE, pixel(window, 4, middle));
+
+            Settings.SEE_THROUGH_BOTTOM_BAR.save(false);
+            Settings.GLASS_TAB_LENS.save(false);
+            window.settle(activity);
+            assertEquals("TikTok's bar didn't come back in its color", Color.BLUE, pixel(window, 4, middle));
+        } finally {
+            Settings.GLASS_TAB_LENS.save(false);
+        }
+    }
+
+    /**
+     * A page that can't go down under the bar keeps TikTok's look behind the tabs: the bar is
+     * filled its color, not left clear over whatever the window has there (#776).
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPageThatStaysAboveTheBarKeepsTikToksColorBehindTheTabs() {
+        Settings.FLOATING_BOTTOM_BAR.save(false);
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            Window window = new Window(activity);
+            window.host.setBackgroundColor(Color.GREEN);
+            FrameLayout page = window.page(activity, BAR);
+            FrameLayout content = new FrameLayout(activity);
+            page.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
+            ScrollView rows = list(activity, new View[1]);
+            content.addView(rows, new FrameLayout.LayoutParams(MATCH, MATCH));
+            View button = new View(activity);
+            content.addView(button, new FrameLayout.LayoutParams(120, 120, Gravity.BOTTOM | Gravity.END));
+            window.show(activity);
+            window.settle(activity);
+            window.bar.setBackgroundColor(Color.WHITE);
+            window.settle(activity);
+            int middle = window.bar.getTop() + BAR / 2;
+            assertEquals("the window shows through the bar", Color.WHITE, pixel(window, 4, middle));
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+            window.settle(activity);
+            assertEquals("the page went down with its button", 0, rows.getPaddingBottom());
+            assertEquals("the window shows through the bar", Color.WHITE, pixel(window, 4, middle));
+        }
+    }
+
+    /**
+     * Inbox on 48.3.3: a column shared by weight whose room for the bar is a Space, a view that
+     * draws nothing and hides itself as it's made. It kept the bar's height from the page, so the
+     * layout never took the room and Inbox was left as it was (#776).
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void inboxsColumnRunsOnUnderTheBarPastTheSpaceUnderIt() {
+        Settings.FLOATING_BOTTOM_BAR.save(false);
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            Window window = new Window(activity);
+            LinearLayout page = new LinearLayout(activity);
+            page.setOrientation(LinearLayout.VERTICAL);
+            page.addView(new View(activity), new LinearLayout.LayoutParams(MATCH, TOP_TABS));
+            FrameLayout body = new FrameLayout(activity);
+            page.addView(body, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+            View space = new Space(activity);
+            page.addView(space, new LinearLayout.LayoutParams(MATCH, BAR));
+            window.frame.addView(page, new FrameLayout.LayoutParams(MATCH, MATCH));
+            View[] last = new View[1];
+            ScrollView rows = list(activity, last);
+            rows.getChildAt(0).setBackgroundColor(Color.RED);
+            body.addView(rows, new FrameLayout.LayoutParams(MATCH, MATCH));
+            window.show(activity);
+            window.settle(activity);
+            assertEquals(2181 - BAR, body.getBottom());
+            assertEquals(View.INVISIBLE, space.getVisibility());
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(true);
+            window.settle(activity);
+            assertEquals("Inbox didn't go down under the bar", 2181, body.getBottom());
+            assertEquals("Inbox doesn't show behind the tabs", Color.RED,
+                    pixel(window, 4, window.bar.getTop() + BAR / 2));
+            assertEquals("the last row can't scroll up clear of the tabs", window.bar.getTop(),
+                    bottomOnScreen(window, rows, last[0]));
+
+            Settings.PAGES_UNDER_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals(2181 - BAR, body.getBottom());
+            assertEquals("the space came back as something that shows", View.INVISIBLE, space.getVisibility());
+            assertEquals(0, rows.getPaddingBottom());
+        }
+    }
+
+    /** TikTok's copy of the support library's Space: it draws nothing and hides itself as it's made. */
+    private static final class Space extends View {
+        Space(Context context) {
+            super(context);
+            if (getVisibility() == VISIBLE) setVisibility(INVISIBLE);
+        }
+
+        @Override
+        @SuppressWarnings("MissingSuperCall")
+        public void draw(Canvas canvas) {
+        }
+    }
+
+    /**
+     * A video playing on under the bar off the feed, a LIVE on Home's LIVE tab, isn't a page that
+     * stops at the bar. With Pages under the bar off, the bar was filled and the pill's strip
+     * painted over the bottom of the picture (#656). The bar stays clear over it, as over the feed.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aVideoUnderTheBarOffTheFeedIsntCoveredWithPagesUnderTheBarOff() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            Utils.setContext(activity);
+            Window window = new Window(activity);
+            FrameLayout page = window.page(activity, 0);
+            // A pager of LIVE rooms, each a page tall with its picture filling it.
+            ScrollView rooms = new ScrollView(activity);
+            LinearLayout rows = new LinearLayout(activity);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            FrameLayout room = new FrameLayout(activity);
+            room.setBackgroundColor(Color.RED);
+            room.addView(new TextureView(activity), new FrameLayout.LayoutParams(MATCH, MATCH));
+            rows.addView(room, new LinearLayout.LayoutParams(MATCH, 2181));
+            rooms.addView(rows, new FrameLayout.LayoutParams(MATCH, WRAP));
+            page.addView(rooms, new FrameLayout.LayoutParams(MATCH, MATCH));
+            window.show(activity);
+
+            window.settle(activity);
+            int rise = window.rise();
+            assertTrue(rise > 0);
+            int barTop = window.bar.getTop();
+            int middle = barTop + BAR / 2;
+            assertEquals("the bar is filled over the video", Color.RED, pixel(window, 4, middle));
+            assertEquals("the strip the pill stands in covers the video", Color.RED,
+                    pixel(window, 4, barTop - rise / 2));
+
+            Settings.FLOATING_BOTTOM_BAR.save(false);
+            window.settle(activity);
+            assertEquals("the clear bar is filled over the video", Color.RED, pixel(window, 4, middle));
         }
     }
 
@@ -676,6 +1081,34 @@ public class PageUnderBarTest {
             getChildAt(0).layout(0, 0, r - l, HEADER);
             getChildAt(1).layout(0, HEADER, r - l, HEADER + b - t);
             scrollTo(0, HEADER);
+        }
+    }
+
+    /**
+     * The column the profile's header and pages hang in (LX/0B8S on 48.3.3): it scrolls the header
+     * away before its page's list moves, and answers for that list on the way down.
+     */
+    private static final class HeaderColumn extends LinearLayout {
+        static final int HEADER = 900;
+        private final View list;
+        private final int scrolls;
+
+        HeaderColumn(Context context, View list) {
+            this(context, list, HEADER, HEADER);
+        }
+
+        /** Its header is {@code header} high, and {@code scrolls} of it scroll away. */
+        HeaderColumn(Context context, View list, int header, int scrolls) {
+            super(context);
+            this.list = list;
+            this.scrolls = scrolls;
+            setOrientation(VERTICAL);
+            addView(new View(context), new LayoutParams(MATCH, header));
+        }
+
+        @Override
+        public boolean canScrollVertically(int direction) {
+            return direction < 0 ? getScrollY() > 0 : list.canScrollVertically(direction) || getScrollY() < scrolls;
         }
     }
 

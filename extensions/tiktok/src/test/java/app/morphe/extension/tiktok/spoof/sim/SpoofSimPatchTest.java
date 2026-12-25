@@ -10,7 +10,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.telephony.TelephonyManager;
+
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.tiktok.follow.VerifyTraffic;
 import app.morphe.extension.tiktok.settings.Settings;
 
 import org.junit.After;
@@ -19,7 +25,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowNetworkCapabilities;
+import org.robolectric.shadows.ShadowTelephonyManager;
 
 /**
  * The SIM fields are free text. The dialog checks the country code but nothing checked the
@@ -118,6 +127,109 @@ public class SpoofSimPatchTest {
         assertEquals(SIM_STATE_ABSENT, SpoofSimPatch.getSimState(SIM_STATE_ABSENT));
         assertEquals(SIM_STATE_UNKNOWN, SpoofSimPatch.getSimState(SIM_STATE_UNKNOWN));
         assertEquals(SIM_STATE_READY, SpoofSimPatch.getSimState(SIM_STATE_READY));
+    }
+
+    /**
+     * #612: a solved puzzle came straight back with SIM spoof on. The puzzle request carries the
+     * phone's own network code, but TikTok's security SDK read it through the getter above, which
+     * answers the preset, for the device report it signs requests with. Its read gets the phone's
+     * own code (none when the phone has none), the puzzle lines in the export say so, and off it's
+     * whatever TikTok read.
+     */
+    @Test public void theSecurityCheckReadsThePhonesOwnNetworkCode() {
+        TelephonyManager phone = (TelephonyManager)
+            RuntimeEnvironment.getApplication().getSystemService(Context.TELEPHONY_SERVICE);
+        ShadowTelephonyManager shadow = Shadows.shadowOf(phone);
+        shadow.setNetworkOperator(REAL_MCC_MNC);
+        Settings.SIMSPOOF_MCCMNC.save("310260");
+        VerifyTraffic.resetForTests();
+        try {
+            String read = SpoofSimPatch.getOperator(REAL_MCC_MNC);
+            assertEquals("the getter TikTok's wrapper calls answers the preset", "310260", read);
+            assertEquals("the security check still got the preset",
+                    REAL_MCC_MNC, SpoofSimPatch.securityCheckOperator(read));
+            assertTrue("the puzzle lines don't say the security check read the phone's network: "
+                    + VerifyTraffic.reportLines(), String.join("\n", VerifyTraffic.reportLines())
+                    .contains("let TikTok's security check read the phone's own network"));
+
+            shadow.setNetworkOperator("");
+            assertEquals("a phone with no network code got the preset", "", SpoofSimPatch.securityCheckOperator(read));
+
+            shadow.setNetworkOperator(REAL_MCC_MNC);
+            Settings.SIM_SPOOF.save(false);
+            assertEquals("off changed what TikTok read", REAL_MCC_MNC, SpoofSimPatch.securityCheckOperator(REAL_MCC_MNC));
+            assertEquals("off changed what TikTok read", "310260", SpoofSimPatch.securityCheckOperator("310260"));
+        } finally {
+            VerifyTraffic.resetForTests();
+            shadow.setNetworkOperator("");
+        }
+    }
+
+    /**
+     * #523: shared videos came up as unavailable again in 0.89.0 for someone with a Russian SIM on
+     * a VPN. TikTok's servers and every request had the preset there, and from 0.89.0 the security
+     * check alone named the Russian network. Wherever the network stack keeps the preset, the
+     * security check has to get it too: a listed SIM or network, a VPN, the keep switch.
+     */
+    @Test public void theSecurityCheckGetsThePresetWhereverTheNetworkStackKeepsIt() {
+        ShadowTelephonyManager shadow = Shadows.shadowOf((TelephonyManager)
+            RuntimeEnvironment.getApplication().getSystemService(Context.TELEPHONY_SERVICE));
+        Settings.SIMSPOOF_MCCMNC.save("310260");
+        Settings.SIM_SPOOF_ISO.save("us");
+        NetworkStackSim.resetForTests();
+        VerifyTraffic.resetForTests();
+        try {
+            phone(shadow, "ru", "ru", "25001");
+            vpn(true);
+            assertBothSidesGetThePreset("a Russian SIM on a VPN");
+            assertTrue("the puzzle lines don't say the security check has the preset: "
+                    + VerifyTraffic.reportLines(), String.join("\n", VerifyTraffic.reportLines())
+                    .contains("Override SIM details gives TikTok's security check the preset, "
+                            + "as TikTok's servers have it (SIM from RU)"));
+
+            vpn(false);
+            assertBothSidesGetThePreset("a Russian SIM without a VPN");
+            phone(shadow, "gb", "cn", "46001");
+            assertBothSidesGetThePreset("a British SIM on a Chinese network");
+            phone(shadow, "gb", "gb", REAL_MCC_MNC);
+            vpn(true);
+            assertBothSidesGetThePreset("a British SIM on a VPN");
+            vpn(false);
+            Settings.SIM_SPOOF_KEEP_NETWORK.save(true);
+            assertBothSidesGetThePreset("the keep switch");
+
+            // Everyone else's network stack is on the real SIM, and so is the security check (#612).
+            Settings.SIM_SPOOF_KEEP_NETWORK.save(false);
+            assertEquals(REAL_MCC_MNC, NetworkStackSim.networkOperator("310260"));
+            assertEquals(REAL_MCC_MNC, SpoofSimPatch.securityCheckOperator("310260"));
+        } finally {
+            vpn(false);
+            phone(shadow, "", "", "");
+            Settings.SIM_SPOOF_KEEP_NETWORK.resetToDefault();
+            NetworkStackSim.resetForTests();
+            VerifyTraffic.resetForTests();
+        }
+    }
+
+    private static void assertBothSidesGetThePreset(String setup) {
+        assertEquals(setup + ": the network stack", "310260", NetworkStackSim.networkOperator("310260"));
+        assertEquals(setup + ": the security check", "310260", SpoofSimPatch.securityCheckOperator("310260"));
+    }
+
+    private static void phone(ShadowTelephonyManager shadow, String sim, String network, String operator) {
+        shadow.setSimCountryIso(sim);
+        shadow.setNetworkCountryIso(network);
+        shadow.setSimOperator(operator);
+        shadow.setNetworkOperator(operator);
+    }
+
+    private static void vpn(boolean on) {
+        ConnectivityManager connectivity = (ConnectivityManager)
+            RuntimeEnvironment.getApplication().getSystemService(Context.CONNECTIVITY_SERVICE);
+        NetworkCapabilities capabilities = ShadowNetworkCapabilities.newInstance();
+        Shadows.shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+        if (on) Shadows.shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_VPN);
+        Shadows.shadowOf(connectivity).setNetworkCapabilities(connectivity.getActiveNetwork(), capabilities);
     }
 
     @Test public void nothingIsSpoofedWhileTheSwitchIsOff() {

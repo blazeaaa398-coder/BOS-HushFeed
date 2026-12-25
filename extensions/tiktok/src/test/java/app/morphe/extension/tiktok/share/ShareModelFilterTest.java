@@ -32,10 +32,228 @@ public class ShareModelFilterTest {
         public final String itemType;
         Package(String itemType) { this.itemType = itemType; }
     }
+    private static class Post {
+        public String itemType = "aweme";
+        public final android.os.Bundle extras = new android.os.Bundle();
+
+        Post(String source) {
+            extras.putString("panel_source", source);
+        }
+    }
+
+    @Test public void postMenusOrderAndHideIndependentlyWithoutLosingUnknownActions() {
+        Post share = new Post("click_share_button");
+        Post press = new Post("long_press");
+        Object report = new Item("report"), save = new Item("download"), odd = new Object();
+        Object copy = new Item("copy_link"), again = new Item("save");
+        List<?> input = List.of(report, save, copy, odd, again);
+        assertSame(input, ShareModelFilter.menuActions(share, input));
+        Settings.SHARE_ACTION_LAYOUT.save("+copy\n!save\n+report");
+        Settings.LONG_PRESS_ACTION_LAYOUT.save("+save\n!copy\n+report");
+        assertEquals(List.of(copy, report, odd), ShareModelFilter.menuActions(share, input));
+        assertEquals(List.of(save, again, report, odd), ShareModelFilter.menuActions(press, input));
+        press.itemType = "aweme_photo";
+        assertEquals(List.of(save, again, report, odd), ShareModelFilter.menuActions(press, input));
+        for (String type : List.of("comment", "live", "user", "story_highlight")) {
+            press.itemType = type;
+            assertSame(input, ShareModelFilter.menuActions(press, input));
+        }
+        assertEquals(5, input.size());
+    }
+
+    @Test public void recyclingAHiddenChoiceDoesNotResetTheChosenWidthOnEveryDraw() {
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        android.widget.FrameLayout row = new android.widget.FrameLayout(context);
+        android.view.View cell = new android.view.View(context);
+        row.addView(cell, 130, 100);
+        row.layout(0, 0, 1000, 240);
+        ShareSheetTools.setCellHidden(cell, true);
+        ShareSheetTools.setCellHidden(cell, false);
+        Settings.SHARE_VISIBLE_ACTIONS.save(4);
+        ShareSheetTools.actionBar(new Post("click_share_button"), row);
+        ShareSheetTools.sizeActions(row);
+        ShareSheetTools.setCellHidden(cell, false);
+        assertEquals("the next label pass must leave a visible cell alone", 250, cell.getLayoutParams().width);
+    }
+
+    @Test public void aShortVerticalBarIsNeverNarrowedAndACountWithNoRoomShowsWhatFits() {
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        android.widget.FrameLayout row = new android.widget.FrameLayout(context);
+        android.view.View cell = new android.view.View(context);
+        row.addView(cell, 390, 62);
+        row.layout(0, 0, 390, 240);
+        Settings.SHARE_VISIBLE_ACTIONS.save(12);
+        ShareSheetTools.actionBar(new Post("click_share_button"), row);
+        ShareSheetTools.actionOrientation(row, 1);
+        ShareSheetTools.sizeActions(row);
+        assertEquals(390, cell.getLayoutParams().width);
+        ShareSheetTools.actionOrientation(row, 0);
+        ShareSheetTools.sizeActions(row);
+        assertEquals("the circles and labels ran into each other",
+                ShareSheetTools.NARROWEST_ACTION_DP, cell.getLayoutParams().width);
+        Settings.SHARE_VISIBLE_ACTIONS.save(6);
+        ShareSheetTools.actionBar(new Post("click_share_button"), row);
+        ShareSheetTools.sizeActions(row);
+        assertEquals(65, cell.getLayoutParams().width);
+    }
+
+    @Test public void horizontalCellsFitTheChosenCountAndRecoverOnReuse() {
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        android.widget.FrameLayout bar = new android.widget.FrameLayout(context);
+        android.widget.FrameLayout row = new android.widget.FrameLayout(context);
+        bar.addView(row);
+        android.view.View cell = new android.view.View(context);
+        row.addView(cell, 130, 100);
+        row.setPadding(20, 0, 20, 0);
+        row.layout(0, 0, 1040, 240);
+        Settings.SHARE_VISIBLE_ACTIONS.save(4);
+        ShareSheetTools.actionBar(new Post("click_share_button"), bar);
+        ShareSheetTools.sizeActions(row);
+        assertEquals(250, cell.getLayoutParams().width);
+        ShareSheetTools.actionBar(new Post("long_press"), bar);
+        ShareSheetTools.sizeActions(row);
+        assertEquals(130, cell.getLayoutParams().width);
+    }
+
+    /**
+     * The row as TikTok lays it out (S22, 48.3.3): 25 px before the first action and 11 px between
+     * two, in neither the row's padding nor the actions' margins.
+     */
+    private static final class SpacedRow extends android.view.ViewGroup {
+        int scrolled;
+
+        SpacedRow(android.content.Context context) {
+            super(context);
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            boolean mirrored = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            int at = 25 - scrolled;
+            for (int i = 0; i < getChildCount(); i++) {
+                android.view.View cell = getChildAt(i);
+                int width = cell.getLayoutParams().width;
+                int left = mirrored ? getWidth() - at - width : at;
+                cell.layout(left, 0, left + width, 135);
+                at += width + 11;
+            }
+        }
+
+        @Override public boolean canScrollHorizontally(int direction) {
+            boolean towardStart = direction < 0 != (getLayoutDirection() == LAYOUT_DIRECTION_RTL);
+            return !towardStart || scrolled > 0;
+        }
+
+        void lay() {
+            requestLayout();
+            // Without a measure first, a layout with the same bounds leaves the actions where they were.
+            measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(237, MeasureSpec.EXACTLY));
+            layout(0, 0, 1080, 237);
+        }
+
+        /** How many actions show whole. */
+        int whole() {
+            int whole = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                android.view.View cell = getChildAt(i);
+                if (cell.getLeft() >= 0 && cell.getRight() <= getWidth()) whole++;
+            }
+            return whole;
+        }
+    }
+
+    /** #732: six chosen showed five and a half, since TikTok's own cells are a sixth of an S22 wide too. */
+    @Test public void theGapsTikTokLeavesBetweenActionsCountTowardTheRow() {
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        for (int direction : new int[]{android.view.View.LAYOUT_DIRECTION_LTR, android.view.View.LAYOUT_DIRECTION_RTL}) {
+            SpacedRow row = new SpacedRow(context);
+            row.setLayoutDirection(direction);
+            for (int i = 0; i < 9; i++) row.addView(new android.view.View(context), 180, 135);
+            row.lay();
+            assertEquals("the row isn't the phone's", 5, row.whole());
+            for (int count : new int[]{6, 4, 7}) {
+                Settings.SHARE_VISIBLE_ACTIONS.save(count);
+                ShareSheetTools.actionBar(new Post("click_share_button"), row);
+                ShareSheetTools.sizeActions(row);
+                row.lay();
+                assertEquals(count + " chosen, direction " + direction, count, row.whole());
+                int width = row.getChildAt(0).getWidth();
+                ShareSheetTools.sizeActions(row);
+                row.lay();
+                assertEquals("a second pass moved it", width, row.getChildAt(0).getWidth());
+            }
+            // An action that comes in while the row is scrolled gets the same width as the rest.
+            int width = row.getChildAt(0).getWidth();
+            row.scrolled = 60;
+            row.lay();
+            row.addView(new android.view.View(context), 180, 135);
+            ShareSheetTools.sizeActions(row);
+            assertEquals("scrolled, direction " + direction, width, row.getChildAt(9).getLayoutParams().width);
+            assertEquals("scrolled, direction " + direction, width, row.getChildAt(0).getLayoutParams().width);
+            Settings.SHARE_VISIBLE_ACTIONS.save(0);
+            ShareSheetTools.actionBar(new Post("click_share_button"), row);
+            ShareSheetTools.sizeActions(row);
+            assertEquals("TikTok's own width didn't come back", 180, row.getChildAt(0).getLayoutParams().width);
+        }
+    }
+
+    /** #732 again, at the phone's own density: the narrowest an action gets left no room for the sixth. */
+    @Test @Config(qualifiers = "w360dp-h780dp-xxhdpi")
+    public void sixActionsFitAPhoneThreeHundredAndSixtyWide() {
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        assertEquals(3f, context.getResources().getDisplayMetrics().density, 0f);
+        SpacedRow row = new SpacedRow(context);
+        for (int i = 0; i < 9; i++) row.addView(new android.view.View(context), 180, 135);
+        row.lay();
+        Settings.SHARE_VISIBLE_ACTIONS.save(6);
+        ShareSheetTools.actionBar(new Post("click_share_button"), row);
+        ShareSheetTools.sizeActions(row);
+        row.lay();
+        assertEquals(6, row.whole());
+        assertTrue("no room for the circle", row.getChildAt(0).getWidth() >= 48 * 3);
+        Settings.SHARE_VISIBLE_ACTIONS.save(9);
+        ShareSheetTools.actionBar(new Post("click_share_button"), row);
+        ShareSheetTools.sizeActions(row);
+        assertEquals("more than fit scroll", ShareSheetTools.NARROWEST_ACTION_DP * 3, row.getChildAt(0).getLayoutParams().width);
+    }
+
+    @Test public void onlyTheRequestedMenuIsSizedAndEveryActionStaysInIt() {
+        Post share = new Post("click_share_button");
+        Post press = new Post("long_press");
+        android.content.Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        List<?> values = List.of(new Item("report"), new Item("save"), new Item("copy"));
+        assertEquals(0, ShareSheetHeight.start(share, context));
+        assertEquals(0, ShareSheetHeight.start(press, context));
+        Settings.SHARE_VISIBLE_ACTIONS.save(2);
+        Settings.LONG_PRESS_VISIBLE_ACTIONS.save(3);
+        assertEquals(2, ShareModelFilter.visibleActions(share));
+        assertEquals(3, ShareModelFilter.visibleActions(press));
+        assertSame(values, ShareModelFilter.menuActions(share, values));
+        int tallest = ShareSheetHeight.tallest(context);
+        int part = ShareSheetHeight.start(press, context);
+        assertTrue(part + " of " + tallest, part > 0 && part < tallest);
+        assertEquals("Share's actions run sideways", 0, ShareSheetHeight.start(share, context));
+        Settings.SHARE_FULL_HEIGHT.save(true);
+        assertEquals(tallest, ShareSheetHeight.start(share, context));
+        assertEquals(part, ShareSheetHeight.start(press, context));
+        Settings.LONG_PRESS_FULL_HEIGHT.save(true);
+        assertEquals(tallest, ShareSheetHeight.start(press, context));
+        assertEquals(0, ShareModelFilter.visibleActions(press));
+        share.itemType = "live";
+        assertEquals(0, ShareSheetHeight.start(share, context));
+        assertEquals(0, ShareModelFilter.visibleActions(share));
+    }
+
     // Every case here writes a Setting. Run this class first in a sandbox and all three
     // failed, because Setting's static initialiser needs a context and only @After set one.
     @Rule public final SettingsContextRule settingsContext = new SettingsContextRule();
     @After public void reset() {
+        Settings.SHARE_ACTION_LAYOUT.resetToDefault();
+        Settings.LONG_PRESS_ACTION_LAYOUT.resetToDefault();
+        Settings.SHARE_FULL_HEIGHT.resetToDefault();
+        Settings.LONG_PRESS_FULL_HEIGHT.resetToDefault();
+        Settings.SHARE_VISIBLE_ACTIONS.resetToDefault();
+        Settings.LONG_PRESS_VISIBLE_ACTIONS.resetToDefault();
         Settings.SHARE_HIDDEN_ITEMS.save("");
         Settings.HIDE_SHARE_CHANNELS.save(false);
         Settings.KEEP_SHARE_REPOST.save(false);
@@ -133,6 +351,53 @@ public class ShareModelFilterTest {
 
         Settings.HIDE_SHARE_NOT_INTERESTED.save(false);
         assertEquals(Arrays.asList(save, dislike, unknown), ShareModelFilter.actions(input));
+    }
+
+    /** Stands in for TikTok's post share package: its aweme field, the video's author and the author's uid. */
+    public static final class PostPackage {
+        public final String itemType = "aweme";
+        public final Object aweme;
+        PostPackage(String uid) { aweme = new Video(uid); }
+    }
+    public static final class Video {
+        private final Author author;
+        Video(String uid) { author = new Author(uid); }
+        public Author getAuthor() { return author; }
+    }
+    public static final class Author {
+        private final String uid;
+        Author(String uid) { this.uid = uid; }
+        public String getUid() { return uid; }
+    }
+
+    /**
+     * Hide Promote offers on your videos takes Promote, which reads Increase views on a video you
+     * posted, out of your own video's share sheet and nobody else's (#695).
+     */
+    @Test public void promoteLeavesYourOwnVideosSheetWithHidePromoteOffers() {
+        String signedIn = app.morphe.extension.tiktok.SignedInUser.idForTests;
+        try {
+            app.morphe.extension.tiktok.SignedInUser.idForTests = "7001";
+            Object save = new Item("save"), promote = new Item("promote_for_others_fyp"), unknown = new Object();
+            List<?> input = Arrays.asList(save, promote, unknown);
+
+            ShareModelFilter.surface(new PostPackage("7001"));
+            assertSame("off by default, your own sheet keeps it", input, ShareModelFilter.actions(input));
+            Settings.HIDE_PROMOTE_OFFERS.save(true);
+            assertEquals(Arrays.asList(save, unknown), ShareModelFilter.actions(input));
+            assertEquals("TikTok's list is never changed", 3, input.size());
+
+            ShareModelFilter.surface(new PostPackage("8002"));
+            assertSame("someone else's video keeps Promote", input, ShareModelFilter.actions(input));
+            ShareModelFilter.surface(new Package("user"));
+            assertSame("a profile's sheet isn't a post of yours", input, ShareModelFilter.actions(input));
+            app.morphe.extension.tiktok.SignedInUser.idForTests = "";
+            ShareModelFilter.surface(new PostPackage("7001"));
+            assertSame("signed out, nothing is yours", input, ShareModelFilter.actions(input));
+        } finally {
+            app.morphe.extension.tiktok.SignedInUser.idForTests = signedIn;
+            Settings.HIDE_PROMOTE_OFFERS.save(false);
+        }
     }
 
     /** A list that behaves the way TikTok's own model does not, to prove the boundary holds. */

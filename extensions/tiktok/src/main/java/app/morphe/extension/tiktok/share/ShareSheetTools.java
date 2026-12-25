@@ -63,17 +63,127 @@ import java.util.WeakHashMap;
 public final class ShareSheetTools {
     /** One family for everything that touches the sheet, so an export reads as one surface. */
     private static final String FAMILY = ShareModelFilter.FAMILY;
-    private static final String[] CONTACTS_SECTION_IDS = {"48.2.1:k9y"};
-    private static final String[] CONTACTS_LIST_IDS = {"48.2.1:wkj"};
-    private static final String[] CHANNELS_LIST_IDS = {"48.2.1:fhk"};
-    private static final String[] ACTIONS_LIST_IDS = {"48.2.1:bri"};
+    private static final String[] CONTACTS_SECTION_IDS = {"48.3.3:kc3"};
+    private static final String[] CONTACTS_LIST_IDS = {"48.3.3:won"};
+    private static final String[] CHANNELS_LIST_IDS = {"48.3.3:fn9"};
+    private static final String[] ACTIONS_LIST_IDS = {"48.3.3:bxc"};
 
     private static final ResourceIdCache RESOURCE_IDS = new ResourceIdCache();
 
     /** Original layout width of each cell this class has shrunk, so it can be restored. */
     private static final WeakHashMap<View, Integer> ORIGINAL_WIDTHS = new WeakHashMap<>();
 
+    /**
+     * The narrowest an action gets: TikTok's 48dp circle, and a label like Download on one line. Six
+     * of them and the gaps between them still fit a 360dp wide phone.
+     */
+    static final int NARROWEST_ACTION_DP = 52;
+
+    private static final WeakHashMap<View, Integer> ACTION_COUNTS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer> ACTION_WIDTHS = new WeakHashMap<>();
+    /** The space each row leaves before its first action, kept for when that one is scrolled away. */
+    private static final WeakHashMap<View, Integer> ACTION_LEADS = new WeakHashMap<>();
+
+    /** Bind the choice to the actual bar. Another sheet can open before this one finishes drawing. */
+    public static void actionBar(Object pkg, View bar) {
+        try {
+            int count = ShareModelFilter.visibleActions(pkg);
+            if (count == 0) ACTION_COUNTS.remove(bar);
+            else ACTION_COUNTS.put(bar, count);
+            ShareSheetHeight.bound(pkg, bar);
+        } catch (RuntimeException | LinkageError error) {
+            ACTION_COUNTS.remove(bar);
+            Logger.printException(() -> "Could not size the action row", error);
+        }
+    }
+
+    private static final WeakHashMap<View, Boolean> VERTICAL_BARS = new WeakHashMap<>();
+
+    /** Even an unscrollable list can be vertical. Use TikTok's layout manager axis. */
+    public static void actionOrientation(View bar, int orientation) {
+        if (orientation == 1) VERTICAL_BARS.put(bar, Boolean.TRUE);
+        else VERTICAL_BARS.remove(bar);
+    }
+
+    static void sizeActions(View actions) {
+        if (ACTION_COUNTS.isEmpty() && ACTION_WIDTHS.isEmpty()) return;
+        if (!(actions instanceof ViewGroup row) || row.getWidth() <= 0) return;
+        Integer count = null;
+        for (View at = row; at != null && count == null; ) {
+            if (VERTICAL_BARS.containsKey(at)) break;
+            count = ACTION_COUNTS.get(at);
+            at = at.getParent() instanceof View ? (View) at.getParent() : null;
+        }
+        int width = row.getWidth() - row.getPaddingLeft() - row.getPaddingRight();
+        int narrowest = Math.round(NARROWEST_ACTION_DP * row.getResources().getDisplayMetrics().density);
+        int lead = count == null ? 0 : leadOf(row, width);
+        int gap = count == null ? -1 : gapOf(row, width);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View cell = row.getChildAt(i);
+            if (cell.getVisibility() != View.VISIBLE) continue;
+            ViewGroup.LayoutParams params = cell.getLayoutParams();
+            if (params == null) continue;
+            int target;
+            if (count == null || width <= 0) {
+                Integer original = ACTION_WIDTHS.remove(cell);
+                if (original == null) continue;
+                target = original;
+            } else {
+                if (!ACTION_WIDTHS.containsKey(cell)) ACTION_WIDTHS.put(cell, params.width);
+                int margins = params instanceof ViewGroup.MarginLayoutParams m ? m.leftMargin + m.rightMargin : 0;
+                int fits = gap < 0
+                        ? width / count - margins
+                        : (width - 2 * lead - gap * (count - 1)) / count;
+                // A count the row has no room for shows as many as fit, and the rest scroll.
+                target = Math.max(1, Math.max(narrowest - margins, fits));
+            }
+            if (params.width != target) {
+                params.width = target;
+                cell.setLayoutParams(params);
+            }
+        }
+    }
+
     /** Children of the Send to frame hidden here because the frame also holds a row that stays. */
+    /**
+     * The space between two actions, or -1 while fewer than two are laid out. TikTok's comes from an
+     * item decoration, so neither the row's padding nor an action's margins has it.
+     */
+    private static int gapOf(ViewGroup row, int width) {
+        int gap = -1;
+        View before = null;
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View cell = row.getChildAt(i);
+            if (cell.getVisibility() != View.VISIBLE || cell.getWidth() <= 0) continue;
+            if (before != null) {
+                int space = cell.getLeft() >= before.getLeft()
+                        ? cell.getLeft() - before.getRight()
+                        : before.getLeft() - cell.getRight();
+                if (space >= 0 && space < width / 4 && (gap < 0 || space < gap)) gap = space;
+            }
+            before = cell;
+        }
+        return gap;
+    }
+
+    /** The space before the first action, measured while the row is at its start. */
+    private static int leadOf(ViewGroup row, int width) {
+        boolean mirrored = row.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        if (!row.canScrollHorizontally(mirrored ? 1 : -1)) {
+            for (int i = 0; i < row.getChildCount(); i++) {
+                View cell = row.getChildAt(i);
+                if (cell.getVisibility() != View.VISIBLE || cell.getWidth() <= 0) continue;
+                int lead = mirrored
+                        ? row.getWidth() - row.getPaddingRight() - cell.getRight()
+                        : cell.getLeft() - row.getPaddingLeft();
+                if (lead >= 0 && lead < width / 4) ACTION_LEADS.put(row, lead);
+                break;
+            }
+        }
+        Integer lead = ACTION_LEADS.get(row);
+        return lead == null ? 0 : lead;
+    }
+
     private static final WeakHashMap<View, Boolean> HIDDEN_SECTION_CHILDREN = new WeakHashMap<>();
 
     private static WeakReference<Activity> activityReference = new WeakReference<>(null);
@@ -248,6 +358,8 @@ public final class ShareSheetTools {
         if (!hideContacts) hideByLabel("contacts", contacts, hidden);
         hideByLabel("channels", channels, hidden);
         hideByLabel("actions", actions, hidden);
+        sizeActions(actions);
+        ShareSheetHeight.settle(actions);
     }
 
     /**
@@ -404,14 +516,15 @@ public final class ShareSheetTools {
         Integer original = ORIGINAL_WIDTHS.get(cell);
         if (hidden) {
             if (original == null) {
-                ORIGINAL_WIDTHS.put(cell, params.width);
+                Integer nativeWidth = ACTION_WIDTHS.get(cell);
+                ORIGINAL_WIDTHS.put(cell, nativeWidth != null ? nativeWidth : params.width);
             }
             if (cell.getVisibility() != View.GONE || params.width != 0) {
                 cell.setVisibility(View.GONE);
                 params.width = 0;
                 cell.setLayoutParams(params);
             }
-        } else if (original != null) {
+        } else if (original != null && (cell.getVisibility() != View.VISIBLE || !ACTION_WIDTHS.containsKey(cell))) {
             if (cell.getVisibility() != View.VISIBLE || params.width != original) {
                 cell.setVisibility(View.VISIBLE);
                 params.width = original;

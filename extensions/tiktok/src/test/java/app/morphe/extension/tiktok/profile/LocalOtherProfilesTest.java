@@ -128,6 +128,7 @@ public class LocalOtherProfilesTest {
     }
 
     private static void quietSwitches() {
+        Settings.HIDE_MY_PROFILE_PHOTO.save(false);
         Settings.LOCAL_OTHER_PROFILES.save(false);
         Settings.LOCAL_OTHER_PROFILE_VALUES.save("");
         Settings.LOCAL_PROFILE_COUNTS.save(false);
@@ -285,6 +286,79 @@ public class LocalOtherProfilesTest {
 
     // ---- pictures ----
 
+    @Test public void hideMyPhotoCoversOnlyMyOwnPicturesAndGivesThemBack() {
+        assertEquals(Boolean.FALSE, Settings.HIDE_MY_PROFILE_PHOTO.defaultValue);
+        AvatarComponent header = new AvatarComponent(activity);
+        Drawable nativePhoto = new ColorDrawable(Color.RED);
+        header.avatar.setImageDrawable(nativePhoto);
+        Drawable stock = new ColorDrawable(Color.TRANSPARENT);
+        header.setForeground(stock);
+        header.setContentDescription("Edit your profile photo");
+        header.setClickable(true);
+        LocalOtherProfiles.onHeaderAvatar(header, user("me"));
+        assertSame(stock, header.getForeground());
+        assertEquals(Color.RED, drawn(header).getPixel(60, 50));
+
+        Settings.HIDE_MY_PROFILE_PHOTO.save(true);
+        LocalOtherProfiles.refreshMyPhoto();
+        idle();
+        assertNotEquals(Color.RED, drawn(header).getPixel(60, 50));
+        assertEquals(255, Color.alpha(drawn(header).getPixel(60, 50)));
+        assertSame(nativePhoto, header.avatar.getDrawable());
+        assertEquals("Edit your profile photo", header.getContentDescription());
+        assertTrue(header.isClickable());
+        assertFalse(LocalOtherProfiles.hasPicture(context, "me", Picture.AVATAR));
+
+        AvatarComponent enlarged = new AvatarComponent(activity);
+        LocalOtherProfiles.onEnlargedAvatar(enlarged, user("me"));
+        assertEquals(drawn(header).getPixel(60, 50), drawn(enlarged).getPixel(60, 50));
+        ImageView row = new ImageView(activity);
+        LocalOtherProfiles.onMessageAvatar(row, "me");
+        assertNotNull(row.getForeground());
+        LocalOtherProfiles.onAccountlessAvatar(row);
+        assertNull(row.getForeground());
+        LocalOtherProfiles.show(row, "me", Picture.COVER);
+        assertNull(row.getForeground());
+
+        Settings.HIDE_MY_PROFILE_PHOTO.save(false);
+        LocalOtherProfiles.refreshMyPhoto();
+        idle();
+        assertSame(stock, header.getForeground());
+        assertNull(enlarged.getForeground());
+        assertEquals(Color.RED, drawn(header).getPixel(60, 50));
+    }
+
+    @Test public void hideMyPhotoTracksTheSignedInAccountAndRespectsPause() {
+        Settings.HIDE_MY_PROFILE_PHOTO.save(true);
+        AvatarComponent view = new AvatarComponent(activity);
+        LocalOtherProfiles.onHeaderAvatar(view, user(NASA));
+        assertNull(view.getForeground());
+        LocalOtherProfiles.onHeaderAvatar(view, user("me"));
+        assertNotNull(view.getForeground());
+        PausedProcess.set(true);
+        LocalOtherProfiles.onHeaderAvatar(view, user("me"));
+        assertNull(view.getForeground());
+        PausedProcess.set(false);
+        LocalOtherProfiles.onHeaderAvatar(view, user("me"));
+        assertNotNull(view.getForeground());
+        LocalOtherProfiles.refreshMyPhoto();
+        LocalOtherProfiles.onHeaderAvatar(view, user(NASA));
+        idle();
+        assertNull("the queued refresh must leave a reused view alone", view.getForeground());
+        SignedInUser.idForTests = NASA;
+        LocalOtherProfiles.onHeaderAvatar(view, user("me"));
+        assertNull(view.getForeground());
+        LocalOtherProfiles.onHeaderAvatar(view, user(NASA));
+        assertNotNull(view.getForeground());
+        SignedInUser.idForTests = "";
+        LocalOtherProfiles.onHeaderAvatar(view, user(NASA));
+        assertNull(view.getForeground());
+        SignedInUser.idForTests = "me";
+        SettingsStatus.followStatusEnabled = false;
+        LocalOtherProfiles.onHeaderAvatar(view, user("me"));
+        assertNull(view.getForeground());
+    }
+
     @Test public void aPickedProfilePictureCoversTheAvatarRightAwayAndUseTikToksTakesItOff() throws Exception {
         Settings.LOCAL_OTHER_PROFILES.save(true);
         AvatarComponent avatar = new AvatarComponent(activity);
@@ -347,6 +421,78 @@ public class LocalOtherProfilesTest {
         String report = String.join(" ", HookStatus.report());
         assertTrue(report, report.contains(LocalOtherProfiles.FAMILY + ": "));
         assertFalse(report, report.contains("missing member"));
+    }
+
+    /** #783: your own profile's "+" sits over the avatar, and the picture used to cover it. */
+    @Test public void whatTikTokDrawsAboveTheAvatarStaysOnTopOfThePicture() throws Exception {
+        Settings.HIDE_MY_PROFILE_PHOTO.save(true);
+        AvatarComponent header = new AvatarComponent(activity);
+        header.social.setVisibility(View.GONE);
+        header.avatar.setImageDrawable(new ColorDrawable(Color.RED));
+        Drawable stock = new ColorDrawable(Color.TRANSPARENT);
+        header.avatar.setForeground(stock);
+        View plus = new View(activity);
+        plus.setBackgroundColor(Color.BLUE);
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(20, 20, Gravity.TOP | Gravity.LEFT);
+        corner.leftMargin = 60;
+        corner.topMargin = 60;
+        header.addView(plus, corner);
+
+        LocalOtherProfiles.onHeaderAvatar(header, user("me"));
+        assertNotEquals("covered from the first frame", Color.RED, drawn(header).getPixel(60, 50));
+        idle();
+        Bitmap drawn = drawn(header);
+        assertNotEquals(Color.RED, drawn.getPixel(60, 50));
+        assertEquals("the + is painted over", Color.BLUE, drawn.getPixel(70, 70));
+
+        // TikTok shows another avatar in it: the picture follows and the first gets its own look back.
+        header.social.setVisibility(View.VISIBLE);
+        header.socialPicture.setImageDrawable(new ColorDrawable(Color.RED));
+        header.socialPicture.setLayoutParams(new FrameLayout.LayoutParams(60, 60));
+        drawn(header);
+        idle();
+        drawn = drawn(header);
+        assertSame(stock, header.avatar.getForeground());
+        assertNotEquals(Color.RED, drawn.getPixel(50, 50));
+        assertEquals(Color.BLUE, drawn.getPixel(70, 70));
+
+        // Off again, or bound to someone else, every avatar in it is TikTok's.
+        Settings.HIDE_MY_PROFILE_PHOTO.save(false);
+        LocalOtherProfiles.refreshMyPhoto();
+        idle();
+        assertNull(header.getForeground());
+        assertNull(header.social.getForeground());
+        assertSame(stock, header.avatar.getForeground());
+        assertEquals(Color.RED, drawn(header).getPixel(50, 50));
+    }
+
+    /** An avatar inside a bound avatar view can be bound itself, and each gives back what it took. */
+    @Test public void anAvatarBoundOnItsOwnAndThroughTheViewAroundItGetsItsLookBack() {
+        Settings.HIDE_MY_PROFILE_PHOTO.save(true);
+        AvatarComponent header = new AvatarComponent(activity);
+        header.social.setVisibility(View.GONE);
+        Drawable stock = new ColorDrawable(Color.GREEN);
+        header.avatar.setForeground(stock);
+        LocalOtherProfiles.onHeaderAvatar(header, user("me"));
+        drawn(header);
+        idle();
+        overlayOn(header.avatar);
+
+        LocalOtherProfiles.onMessageAvatar(header.avatar, "me");
+        LocalOtherProfiles.Overlay own = overlayOn(header.avatar);
+        drawn(header);
+        idle();
+        assertSame("the one it was bound with stays", own, header.avatar.getForeground());
+
+        LocalOtherProfiles.onAccountlessAvatar(header.avatar);
+        assertSame(stock, header.avatar.getForeground());
+        drawn(header);
+        idle();
+        LocalOtherProfiles.onAccountlessAvatar(header.avatar);
+        overlayOn(header.avatar);
+        LocalOtherProfiles.onHeaderAvatar(header, user(NASA));
+        assertSame(stock, header.avatar.getForeground());
+        assertNull(header.getForeground());
     }
 
     @Test public void aKeptPictureIsReadBackFromStorageAndTheSwitchHidesIt() throws Exception {
@@ -489,7 +635,7 @@ public class LocalOtherProfilesTest {
         assertEquals("a picture background", LocalOtherProfiles.PICTURE_BACKGROUND, picture.getInt("media_type"));
         File kept = LocalOtherProfiles.file(context, NASA, Picture.COVER);
         assertEquals(1, picture.getJSONArray("image_url_list").length());
-        assertEquals("the cover's own file, with its time", LocalOtherProfiles.coverAddress(kept),
+        assertEquals("the cover's own file, with its time", LocalOtherProfiles.pictureAddress(kept),
                 picture.getJSONArray("image_url_list").getString(0));
         assertFalse(data.getBoolean("auto_play"));
         assertSame("each bind of the profile gets the same background", made,

@@ -18,7 +18,10 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patches.tiktok.misc.settings.configurableBytecodePatch as bytecodePatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import app.morphe.patches.tiktok.interaction.authorregion.DetailActivityOnCreateFingerprint
+import app.morphe.patches.tiktok.interaction.gesture.playerLayerPatch
+import app.morphe.patches.tiktok.interaction.looping.INDICATOR_BASE
 import app.morphe.patches.tiktok.misc.absettings.hookAppAbIntBoundary
+import app.morphe.patches.tiktok.misc.commenttools.CaptionRowViewBindFingerprint
 import app.morphe.patches.tiktok.misc.extension.sharedExtensionPatch
 import app.morphe.patches.tiktok.misc.inbox.MainActivityOnCreateFingerprint
 import app.morphe.patches.tiktok.misc.settings.SettingsStatusLoadFingerprint
@@ -68,7 +71,7 @@ val hideVideoOverlaysPatch = bytecodePatch(
         "suggestion under a video. Starts off. Turn it on in Hushfeed settings > Feed screen.",
 ) {
     category("Feed")
-    dependsOn(settingsPatch, sharedExtensionPatch)
+    dependsOn(settingsPatch, sharedExtensionPatch, playerLayerPatch)
 
     compatibleWith(*AppCompatibilities.tiktokAndLite())
 
@@ -112,6 +115,20 @@ val hideVideoOverlaysPatch = bytecodePatch(
         } catch (problem: Exception) {
             if (packageMetadata.versionName in declaredVersions()) throw problem
             println("[$PATCH_NAME] Left out the people you may know tag on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
+        // The place tags TikTok 48 sends beside a video's strips (#773), the same way: required where
+        // PlaceTagsAnchorsTest holds them, left out with a note anywhere else.
+        val placeTags = try {
+            PlaceTagHooks(
+                row = TagRowModelFingerprint.method,
+                questions = TagRowQuestionFingerprint.matchAll().map { it.method },
+                nearby = NearbyPlaceTagGateFingerprint.method.also { it.requireLocals(PATCH_NAME, 1) },
+                searchCard = SearchCardPlaceGateFingerprint.method.also { it.requireLocals(PATCH_NAME, 1) },
+            )
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the place tags on ${packageMetadata.versionName}: ${problem.message}")
             null
         }
         // The Following tab's LIVE and stories row (#262), the same way: required where
@@ -173,6 +190,25 @@ val hideVideoOverlaysPatch = bytecodePatch(
             println("[$PATCH_NAME] Left out the early feedback buttons on ${packageMetadata.versionName}: ${problem.message}")
             null
         }
+        // The Follow button by itself (#777), the same way.
+        val followButton = try {
+            val base = classDefByOrNull(CELL_TRIGGER) ?: throw PatchException("$PATCH_NAME: $CELL_TRIGGER isn't in this TikTok.")
+            resolveFollowButton(PATCH_NAME, base) { type -> mutableClassDefByOrNull(type)?.methods }
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the Follow button on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
+        // The line saying a video contains AI-generated media (#777), the same way: required where
+        // AiLabelAnchorsTest holds both triggers' answers, left out with a note anywhere else.
+        val aiLabels = try {
+            val base = classDefByOrNull(CELL_TRIGGER) ?: throw PatchException("$PATCH_NAME: $CELL_TRIGGER isn't in this TikTok.")
+            resolveAiLabels(PATCH_NAME, base) { type -> mutableClassDefByOrNull(type)?.methods }
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the AI label on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
         // The quick comment bar under friends' videos (#576), the same way: required where
         // QuickCommentBarAnchorsTest holds each trigger's answer, left out with a note anywhere else.
         val quickCommentBar = try {
@@ -181,6 +217,16 @@ val hideVideoOverlaysPatch = bytecodePatch(
         } catch (problem: Exception) {
             if (packageMetadata.versionName in declaredVersions()) throw problem
             println("[$PATCH_NAME] Left out the quick comment bar on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
+        // The Share with bar in the same container (#713), the same way: required where
+        // QuickCommentBarAnchorsTest holds its trigger's answer, left out with a note anywhere else.
+        val quickShareBar = try {
+            val base = classDefByOrNull(CELL_TRIGGER) ?: throw PatchException("$PATCH_NAME: $CELL_TRIGGER isn't in this TikTok.")
+            resolveQuickShareBar(PATCH_NAME, base) { type -> mutableClassDefByOrNull(type)?.methods }
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the Share with bar on ${packageMetadata.versionName}: ${problem.message}")
             null
         }
         // The chip saying someone you follow reposted the video (#319), the same way: required where
@@ -210,6 +256,17 @@ val hideVideoOverlaysPatch = bytecodePatch(
         } catch (problem: Exception) {
             if (packageMetadata.versionName in declaredVersions()) throw problem
             println("[$PATCH_NAME] Left out the pause icon on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
+        // The Auto scroll button (#732), the same way: required where AutoScrollLabelAnchorsTest
+        // holds its three parts, left out with a note anywhere else.
+        val autoScrollLabel = try {
+            mutableClassDefBy(INDICATOR_BASE).let { button ->
+                button.methods.single { button.isAutoScrollLabel(it) }
+            }.also { autoScrollParts(it) }
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the Auto scroll button on ${packageMetadata.versionName}: ${problem.message}")
             null
         }
         // The music disc's two switches (#68), the same way: required where MusicDiscSpinAnchorsTest
@@ -242,13 +299,39 @@ val hideVideoOverlaysPatch = bytecodePatch(
         val glassSheets = resolveGlassSheets(PATCH_NAME, packageMetadata.versionName in declaredVersions()) {
             mutableClassDefByOrNull(it)
         }
+        val commentShrink = CommentSheetShrinkFingerprint.methodOrNull
+        if (commentShrink == null && packageMetadata.versionName in declaredVersions()) {
+            throw PatchException("$PATCH_NAME: the comment sheet no longer reports its height to the player.")
+        }
+        // The box behind "more" in the comments' caption (#792), the same way: required where
+        // GlassSheetsAnchorsTest holds it, left out with a note anywhere else.
+        val captionToggle = try {
+            val row = mutableClassDefBy(CaptionRowViewBindFingerprint.method.definingClass)
+            row.methods.single(::isCaptionRowConstructor).also {
+                if (captionToggleIndex(it) < 0) {
+                    throw PatchException("$PATCH_NAME: the comments' caption row no longer sets up \"more\" the way it did.")
+                }
+            }
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the box in the comments' caption on ${packageMetadata.versionName}: ${problem.message}")
+            null
+        }
         // A missing new control must not leave an otherwise failed patch partly applied.
         controls()
         badgeList()
         // The extension reads the switch as each sheet lays out, so it needs no restart. The
         // markers run before checkHooks, which reports the hooks this build didn't take.
         glassSheets.forEach { it.apply() }
+        val resize = commentShrink?.takeIf { glassSheets.any { hook -> hook.marker == "commentSheetHooked" } }
+        resize?.hookCommentSheetShrink()
+        captionToggle?.hookCaptionToggle(PATCH_NAME)
+        hookAdditionalGlass(InlineMessageMenuFingerprint.methodOrNull) { mutableClassDefByOrNull(it) }
         status.addInstruction(0, "invoke-static {}, $GLASS_SHEETS_EXTENSION->checkHooks()V")
+        if (resize != null) status.addInstruction(0, "invoke-static {}, $GLASS_SHEETS_EXTENSION->commentResizeHooked()V")
+        if (captionToggle != null) {
+            status.addInstruction(0, "invoke-static {}, $GLASS_SHEETS_EXTENSION->commentCaptionHooked()V")
+        }
         glassSheets.forEach { status.addInstruction(0, "invoke-static {}, $GLASS_SHEETS_EXTENSION->${it.marker}()V") }
         // The regional Report button above the creator's avatar (issue #21). Answering false is
         // the state every region without the button already runs in.
@@ -277,6 +360,10 @@ val hideVideoOverlaysPatch = bytecodePatch(
                 "invoke-static {}, Lapp/morphe/extension/tiktok/settings/SettingsStatus;->enableMayKnowTag()V",
             )
         }
+        // Hide location labels takes the place out of what each row is built from and out of TikTok's
+        // own questions about it, so a row with nothing else in it isn't made room for.
+        placeTags?.apply(PATCH_NAME)
+        autoScrollLabel?.hookAutoScrollLabel()
         // A tap still pauses and plays; only the icon's alpha goes to zero, and the switch is read
         // on every pause, so it needs no restart.
         if (pauseIcon != null) {
@@ -311,11 +398,36 @@ val hideVideoOverlaysPatch = bytecodePatch(
         interestButtons?.reportFeedComponents()
         relationButtons?.dropRelationButtons(PATCH_NAME)
         earlyFeedbackButtons?.dropEarlyFeedbackButtons(PATCH_NAME)
+        followButton?.dropFollowButton(PATCH_NAME)
+        if (aiLabels != null) {
+            aiLabels.dropAiLabels(PATCH_NAME)
+            status.addInstruction(
+                0,
+                "invoke-static {}, Lapp/morphe/extension/tiktok/settings/SettingsStatus;->enableAiLabel()V",
+            )
+        }
+        // The export's list of what TikTok wanted on the videos it showed; nothing on screen
+        // depends on it, so a build that asks another way only loses the list.
+        try {
+            val base = mutableClassDefByOrNull(CELL_TRIGGER)
+                ?: throw PatchException("$PATCH_NAME: $CELL_TRIGGER isn't in this TikTok.")
+            reportCellPieces(PATCH_NAME, base, base.methods)
+        } catch (problem: Exception) {
+            if (packageMetadata.versionName in declaredVersions()) throw problem
+            println("[$PATCH_NAME] Left out the list of pieces on ${packageMetadata.versionName}: ${problem.message}")
+        }
         if (quickCommentBar != null) {
             quickCommentBar.dropQuickCommentBar(PATCH_NAME)
             status.addInstruction(
                 0,
                 "invoke-static {}, Lapp/morphe/extension/tiktok/settings/SettingsStatus;->enableQuickCommentBar()V",
+            )
+        }
+        if (quickShareBar != null) {
+            quickShareBar.dropQuickShareBar(PATCH_NAME)
+            status.addInstruction(
+                0,
+                "invoke-static {}, Lapp/morphe/extension/tiktok/settings/SettingsStatus;->enableQuickShareBar()V",
             )
         }
         if (repostChip != null) {

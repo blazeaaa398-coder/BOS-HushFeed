@@ -8,7 +8,6 @@ package app.morphe.extension.tiktok.feed;
 
 import android.app.Activity;
 import android.app.Application;
-import android.content.res.ColorStateList;
 import android.graphics.Paint;
 import android.os.Bundle;
 import android.util.TypedValue;
@@ -70,8 +69,10 @@ public final class FeedTextSize {
         float requestedPx;
         /** The post date beside the name: sized with it, never rebinds the row itself. */
         boolean date;
-        ColorStateList nativeColors;
-        int writtenColor;
+        boolean hiddenName;
+        /** A post date whose shift to the name's baseline was taken off while the name is hidden. */
+        boolean shiftTaken;
+        final FeedTextStyle.Tint tint = new FeedTextStyle.Tint();
         final FeedTextStyle.Band band = new FeedTextStyle.Band();
         WeakReference<Object> owner = new WeakReference<>(null);
         WeakReference<Object> item = new WeakReference<>(null);
@@ -83,14 +84,26 @@ public final class FeedTextSize {
         final WeakReference<View> view;
         float requestedPx;
         int requestedColor;
+        /** What was left out of the caption when it was laid out, see {@link #leftOut}. */
+        int requestedParts;
         boolean rebuilding;
         final FeedTextStyle.Band band = new FeedTextStyle.Band();
 
-        DescriptionSize(View view, float requestedPx, int requestedColor) {
+        DescriptionSize(View view, float requestedPx, int requestedColor, int requestedParts) {
             this.view = new WeakReference<>(view);
             this.requestedPx = requestedPx;
             this.requestedColor = requestedColor;
+            this.requestedParts = requestedParts;
         }
+    }
+
+    /**
+     * What Hide caption extras takes out of a caption (#777). A caption already laid out keeps it
+     * until it's laid out again, so a change here rebuilds it the way a new size does.
+     */
+    private static int leftOut() {
+        return (Settings.HIDE_CAPTION_SEARCH_WORDS.get() ? 1 : 0) | (Settings.HIDE_CAPTION_HASHTAGS.get() ? 2 : 0)
+                | (Settings.HIDE_CAPTION_TRANSLATE_LINK.get() ? 4 : 0);
     }
 
     private FeedTextSize() { }
@@ -107,11 +120,12 @@ public final class FeedTextSize {
         resizeDescriptionBuilder(builder, view);
         DescriptionSize state = DESCRIPTIONS.get(owner);
         if (state == null || state.view.get() != view) {
-            state = new DescriptionSize(view, descriptionPixels(view), FeedTextStyle.color());
+            state = new DescriptionSize(view, descriptionPixels(view), FeedTextStyle.color(), leftOut());
             DESCRIPTIONS.put(owner, state);
         } else {
             state.requestedPx = descriptionPixels(view);
             state.requestedColor = FeedTextStyle.color();
+            state.requestedParts = leftOut();
         }
         state.band.apply(view);
     }
@@ -131,8 +145,8 @@ public final class FeedTextSize {
         // The controller's cached layouts outlive its View, so the replacement inherits the size
         // they were built at. Seeding it from the setting would hide a change made while detached.
         if (view != null && (state == null || state.view.get() != view)) {
-            state = state == null ? new DescriptionSize(view, descriptionPixels(view), FeedTextStyle.color())
-                    : new DescriptionSize(view, state.requestedPx, state.requestedColor);
+            state = state == null ? new DescriptionSize(view, descriptionPixels(view), FeedTextStyle.color(), leftOut())
+                    : new DescriptionSize(view, state.requestedPx, state.requestedColor, state.requestedParts);
             DESCRIPTIONS.put(owner, state);
         }
         return clampSize(Settings.FEED_DESCRIPTION_TEXT_SIZE.get()) != 0 || FeedTextStyle.color() != 0
@@ -199,9 +213,8 @@ public final class FeedTextSize {
     /** The post date follows the author size. Its text, spans and visibility stay TikTok's. */
     private static void dateBound(Object owner, TextView date) {
         if (date == null) return;
-        authorBound(date);
+        bindText(date, true);
         AuthorSize state = AUTHORS.get(date);
-        state.date = true;
         state.owner = new WeakReference<>(owner);
         state.requestedPx = authorPixels(date);
     }
@@ -219,6 +232,10 @@ public final class FeedTextSize {
 
     /** Called after the owning native author bind. Text, spans and tap listeners stay untouched. */
     public static void authorBound(View view) {
+        bindText(view, false);
+    }
+
+    private static void bindText(View view, boolean date) {
         if (!(view instanceof TextView)) return;
         TextView text = (TextView) view;
         AuthorSize state = AUTHORS.get(text);
@@ -226,6 +243,7 @@ public final class FeedTextSize {
             state = new AuthorSize(text.getTextSize());
             AUTHORS.put(text, state);
         }
+        state.date = date;
         apply(text, state);
         applyStyle(text, state);
     }
@@ -248,30 +266,56 @@ public final class FeedTextSize {
     }
 
     private static void applyStyle(TextView text, AuthorSize state) {
-        int color = FeedTextStyle.color();
-        if (color == 0) {
-            restoreColor(text, state);
-        } else {
-            // A native write between bind/layout callbacks becomes the next restoration baseline.
-            if (state.writtenColor == 0 || text.getCurrentTextColor() != state.writtenColor) {
-                state.nativeColors = text.getTextColors();
+        if (!state.date && Settings.HIDE_FEED_AUTHOR.get()) {
+            if (text.getVisibility() == View.VISIBLE) {
+                state.hiddenName = true;
+                text.setVisibility(View.GONE);
             }
-            if (text.getCurrentTextColor() != color) text.setTextColor(color);
-            state.writtenColor = color;
+        } else {
+            restoreName(text, state);
         }
+        if (state.date) keepInRow(text, state);
+        state.tint.apply(text);
         state.band.apply(text);
     }
 
-    private static void restoreStyle(TextView text, AuthorSize state) {
-        restoreColor(text, state);
-        state.band.restore(text);
+    /**
+     * TikTok moves the post date down to the name's baseline once the row is laid out. A name
+     * hidden here has no baseline, and next to a photo post's pill that moved the date up out of
+     * its row, cut in half (#785). So the date stays where its row puts it while the name is
+     * hidden, and goes to the name's baseline again once the name is back. Runs after every
+     * layout, before the frame is drawn.
+     */
+    private static void keepInRow(TextView date, AuthorSize state) {
+        Object owner = state.owner.get();
+        TextView name = owner == null ? null : authorViewOf(owner);
+        AuthorSize named = name == null ? null : AUTHORS.get(name);
+        if (named == null) return;
+        if (named.hiddenName && name.getVisibility() == View.GONE) {
+            if (date.getTranslationY() == 0) return;
+            date.setTranslationY(0);
+            state.shiftTaken = true;
+        } else if (state.shiftTaken && name.getVisibility() == View.VISIBLE
+                && name.getHeight() > 0 && !name.isLayoutRequested()) {
+            state.shiftTaken = false;
+            int[] nameAt = new int[2];
+            int[] dateAt = new int[2];
+            name.getLocationOnScreen(nameAt);
+            date.getLocationOnScreen(dateAt);
+            date.setTranslationY(date.getTranslationY()
+                    + nameAt[1] + name.getBaseline() - dateAt[1] - date.getBaseline());
+        }
     }
 
-    private static void restoreColor(TextView text, AuthorSize state) {
-        if (state.writtenColor == 0) return;
-        if (text.getCurrentTextColor() == state.writtenColor) text.setTextColor(state.nativeColors);
-        state.nativeColors = null;
-        state.writtenColor = 0;
+    private static void restoreName(TextView text, AuthorSize state) {
+        if (state.hiddenName && text.getVisibility() == View.GONE) text.setVisibility(View.VISIBLE);
+        state.hiddenName = false;
+    }
+
+    private static void restoreStyle(TextView text, AuthorSize state) {
+        restoreName(text, state);
+        state.tint.restore(text);
+        state.band.restore(text);
     }
 
     private static float authorPixels(TextView text) {
@@ -352,14 +396,15 @@ public final class FeedTextSize {
                 // A feed window coming to the front is FRONT's; anything else gives the sizes back.
                 @Override public void onActivityResumed(Activity resumed) {
                     if (FRONT.follows(resumed)) return;
-                    restoreAll();
+                    // The full screen player shows the same rows, and nothing binds them again here.
+                    restoreAll(resumed.getWindow().peekDecorView());
                     LAYOUT_HOOK.detach();
                     activityReference = new WeakReference<>(null);
                 }
 
                 @Override public void onActivityDestroyed(Activity destroyed) {
                     if (activityReference.get() == destroyed) {
-                        restoreAll();
+                        restoreAll(null);
                         LAYOUT_HOOK.detach();
                         activityReference = new WeakReference<>(null);
                     }
@@ -403,6 +448,7 @@ public final class FeedTextSize {
                 View view = state == null ? null : state.view.get();
                 if (view != null && view.isAttachedToWindow()) refresh(owner, state, view);
             }
+            LandscapeDescription.refresh();
         });
     }
 
@@ -412,10 +458,13 @@ public final class FeedTextSize {
         state.band.apply(view);
         float wanted = descriptionPixels(view);
         int color = FeedTextStyle.color();
-        if (Float.compare(state.requestedPx, wanted) == 0 && state.requestedColor == color) return;
+        int parts = leftOut();
+        if (Float.compare(state.requestedPx, wanted) == 0 && state.requestedColor == color
+                && state.requestedParts == parts) return;
         // Native refresh can synchronously cause another layout pass.
         state.requestedPx = wanted;
         state.requestedColor = color;
+        state.requestedParts = parts;
         state.rebuilding = true;
         try {
             refreshDescription(owner);
@@ -424,8 +473,10 @@ public final class FeedTextSize {
         }
     }
 
-    private static void restoreAll() {
+    /** Gives every row back but the ones in {@code spared}, a window's own view. */
+    private static void restoreAll(View spared) {
         for (Map.Entry<TextView, AuthorSize> entry : AUTHORS.entrySet()) {
+            if (spared != null && entry.getKey().getRootView() == spared) continue;
             restore(entry.getKey(), entry.getValue());
             restoreStyle(entry.getKey(), entry.getValue());
         }
@@ -436,7 +487,8 @@ public final class FeedTextSize {
     }
 
     static void resetForTests() {
-        restoreAll();
+        restoreAll(null);
+        LandscapeDescription.resetForTests();
         AUTHORS.clear();
         DESCRIPTIONS.clear();
         BUILDERS.clear();

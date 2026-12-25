@@ -10,12 +10,13 @@ import app.morphe.patcher.string
 import app.morphe.util.addInstructions
 import app.morphe.util.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.util.replaceInstruction
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.tiktok.misc.navigation.branchTargets
+import app.morphe.patches.tiktok.misc.navigation.writes
 import app.morphe.patches.tiktok.shared.guardAtEntry
 import app.morphe.patches.tiktok.shared.requireLocals
 import app.morphe.util.getReference
@@ -188,75 +189,64 @@ internal fun Instruction.setsTouch(): Boolean =
     } == true
 
 /**
- * The two places in Favorites' bind the hold save hooks, each an index with the button's register
- * there: [clearAt] is where TikTok takes its touch listener off the button, [plainClickAt] is where
- * it gives the button only its plain click.
- */
-internal data class FavoritesBindSites(val clearAt: Int, val clearButton: Int, val plainClickAt: Int, val plainClickButton: Int)
-
-/**
- * Reads [FavoritesBindSites] from the bind. The clear is the touch listener set to a register just
- * loaded with null. The plain click is the static call taking a click listener and the button,
- * whose listener was built from the assem the instruction before. Both are refused unless there's
- * exactly one, and unless nothing jumps onto the instruction a hook goes in front of.
- */
-internal fun Method.favoritesBindSites(): FavoritesBindSites {
-    val instructions = implementation?.instructions?.toList()
-        ?: throw PatchException("Long-press controls: $definingClass->$name has no code.")
-    val clears = instructions.indices.filter { index ->
-        val set = instructions[index]
-        set.setsTouch() && instructions.getOrNull(index - 1)?.let { load ->
-            load.opcode == Opcode.CONST_4 && (load as NarrowLiteralInstruction).narrowLiteral == 0 &&
-                (load as OneRegisterInstruction).registerA == (set as FiveRegisterInstruction).registerD
-        } == true
-    }
-    val plainClicks = instructions.indices.filter { index ->
-        val call = instructions[index]
-        call.opcode == Opcode.INVOKE_STATIC && call.getReference<MethodReference>()?.let {
-            it.returnType == "V" && it.parameterTypes.map(CharSequence::toString) == listOf(ON_CLICK, VIEW)
-        } == true && instructions.getOrNull(index - 1)?.let { built ->
-            built.opcode == Opcode.INVOKE_DIRECT && built.getReference<MethodReference>()?.let {
-                it.name == "<init>" && it.parameterTypes.map(CharSequence::toString) == listOf(VIDEO_FAVORITE_ASSEM)
-            } == true && (built as FiveRegisterInstruction).registerC == (call as FiveRegisterInstruction).registerC
-        } == true
-    }
-    if (clears.size != 1) {
-        throw PatchException("Long-press controls: $definingClass->$name takes the touch listener off ${clears.size} times, not once.")
-    }
-    if (plainClicks.size != 1) {
-        throw PatchException("Long-press controls: $definingClass->$name gives the plain click ${plainClicks.size} times, not once.")
-    }
-    val clearAt = clears.single()
-    val plainClickAt = plainClicks.single()
-    val targets = branchTargets()
-    if (clearAt + 1 in targets || plainClickAt in targets) {
-        throw PatchException("Long-press controls: a jump in $definingClass->$name lands where the hold save would go.")
-    }
-    return FavoritesBindSites(
-        clearAt, (instructions[clearAt] as FiveRegisterInstruction).registerC,
-        plainClickAt, (instructions[plainClickAt] as FiveRegisterInstruction).registerD,
-    )
-}
-
-/**
- * Gives Favorites a long press of Hushfeed's own where TikTok's bind leaves it only a click (#499):
- * signed out, in the landscape feed, on a post still publishing or scheduled. The extension puts
- * its listener on the button at the plain click and takes it off again right after TikTok clears
- * its touch listener, so a button bound to TikTok's own long press next never has both. Inserted
- * last one first so the indexes found hold.
+ * Favorites either gets a plain click or a native touch listener (#499). 48.3.3 inlines
+ * both a cached path and the original one. Each has a clear and an install on its own
+ * button. The cached path shares its null register with the original and wraps the
+ * assem's click lambda in a listener instead of passing the assem to it directly.
  */
 internal fun MutableMethod.giveFavoritesItsOwnHold() {
-    val sites = favoritesBindSites()
-    listOf(
-        sites.plainClickAt to "invoke-static/range {v${sites.plainClickButton} .. v${sites.plainClickButton}}, " +
-            "$RAIL_HOLD_EXTENSION->favoritesClickOnly($VIEW)V",
-        sites.clearAt + 1 to "invoke-static/range {v${sites.clearButton} .. v${sites.clearButton}}, " +
-            "$RAIL_HOLD_EXTENSION->favoritesBound($VIEW)V",
-    ).sortedByDescending { it.first }.forEach { (at, smali) -> addInstructions(at, smali) }
+    val code = implementation?.instructions?.toList()
+        ?: throw PatchException("Long-press controls: $definingClass->$name has no code.")
+    val touches = code.indices.filter { code[it].setsTouch() }
+    if (touches.size != 2 && touches.size != 4) {
+        throw PatchException("Long-press controls: $definingClass->$name has ${touches.size} touch sites.")
+    }
+    val targets = branchTargets()
+    val hooks = mutableListOf<Pair<Int, String>>()
+    fun hook(index: Int, button: Int, action: String) {
+        if (index in targets) {
+            throw PatchException("Long-press controls: a jump in $definingClass->$name lands at $action.")
+        }
+        hooks += index to "invoke-static/range {v$button .. v$button}, $RAIL_HOLD_EXTENSION->$action($VIEW)V"
+    }
+    touches.chunked(2).forEachIndexed { route, (clearAt, installAt) ->
+        val clear = code[clearAt] as FiveRegisterInstruction
+        val install = code[installAt] as FiveRegisterInstruction
+        val load = code.subList(0, clearAt).lastOrNull { it.writes(clear.registerD) }
+        if (load?.opcode != Opcode.CONST_4 || (load as NarrowLiteralInstruction).narrowLiteral != 0 ||
+            clear.registerC != install.registerC || clear.registerD == install.registerD) {
+            throw PatchException("Long-press controls: $definingClass->$name no longer clears and binds the same Favorites button.")
+        }
+        val cached = touches.size == 4 && route == 0
+        val end = touches.getOrNull(route * 2 + 2) ?: code.size
+        val clickAt = (clearAt + 1 until end).singleOrNull { index ->
+            val call = code[index] as? FiveRegisterInstruction ?: return@singleOrNull false
+            val built = code[index - 1] as? FiveRegisterInstruction ?: return@singleOrNull false
+            if (call.opcode != Opcode.INVOKE_STATIC || built.opcode != Opcode.INVOKE_DIRECT) return@singleOrNull false
+            val setter = call.getReference<MethodReference>() ?: return@singleOrNull false
+            val ctor = built.getReference<MethodReference>() ?: return@singleOrNull false
+            if (setter.returnType != "V" || setter.parameterTypes.map(CharSequence::toString) != listOf(ON_CLICK, VIEW) ||
+                ctor.name != "<init>" || built.registerC != call.registerC
+            ) return@singleOrNull false
+            val argument = ctor.parameterTypes.singleOrNull()?.toString() ?: return@singleOrNull false
+            if (!cached) return@singleOrNull argument == VIDEO_FAVORITE_ASSEM
+            index == clearAt + 3 && call.registerD == clear.registerC && code.take(clearAt).any { earlier ->
+                earlier.opcode == Opcode.INVOKE_DIRECT && earlier.getReference<MethodReference>()?.let {
+                    it.definingClass == argument && it.name == "<init>" &&
+                        it.parameterTypes.singleOrNull()?.toString() == VIDEO_FAVORITE_ASSEM
+                } == true && (earlier as FiveRegisterInstruction).registerC == built.registerD
+            }
+        } ?: throw PatchException("Long-press controls: no unique plain Favorites click on route $route of $definingClass->$name.")
+        hook(clearAt + 1, clear.registerC, "favoritesBound")
+        hook(clickAt, (code[clickAt] as FiveRegisterInstruction).registerD, "favoritesClickOnly")
+        // Cached plain -> native goes straight to the install, bypassing the clear.
+        if (cached) hook(installAt + 1, install.registerC, "favoritesBound")
+    }
+    hooks.sortedByDescending { it.first }.forEach { (at, smali) -> addInstructions(at, smali) }
 }
 
 /**
- * Favorites' answer to whether a press is on its button (a01 on 48.2.1), the only (FF)Z method of
+ * Favorites' answer to whether a press is on its button (a01 on 48.2.3), the only (FF)Z method of
  * its assem. TikTok's hold check asks it, and so does the video's long-press panel. Signed out it
  * says no before it looks, so a hold on the button the hold save gives its own long press was
  * also held at the hold speed (#499).
@@ -347,11 +337,71 @@ internal fun MutableMethod.letFavoritesHitTestTakeTheButton() {
     )
 }
 
+/**
+ * Like's answer to TikTok's hold check and to the video's long-press panel, whether a press is on
+ * the heart: the one (FF)Z method of its assem.
+ */
+internal fun likeHitTest(lookup: (String) -> ClassDef?): Method {
+    val assem = lookup(DIGG_CLASS)
+        ?: throw PatchException("Long-press controls: $DIGG_CLASS is gone.")
+    val tests = assem.methods.filter { method ->
+        method.returnType == "Z" && method.implementation != null &&
+            method.parameterTypes.map(CharSequence::toString) == listOf("F", "F")
+    }
+    return tests.singleOrNull()
+        ?: throw PatchException("Long-press controls: Like answers ${tests.size} (FF)Z asks, not one.")
+}
+
+/**
+ * The index of the move of the hit test's first answer, its own class's static yes-or-no call that
+ * takes nothing: whether a hold on Like does anything on this account (VideoDiggAssem.du on
+ * 48.3.3, the held-Like repost's gates). Its long press asks the same call. Refused when the call
+ * isn't the hit test's first, or a jump lands right after it, where the hook goes.
+ */
+internal fun Method.likeHoldGateAnswer(): Int {
+    val instructions = implementation?.instructions?.toList()
+        ?: throw PatchException("Long-press controls: $definingClass->$name has no code.")
+    val first = instructions.firstOrNull()
+    val ref = first?.getReference<MethodReference>()
+    if (first?.opcode != Opcode.INVOKE_STATIC || ref == null || ref.definingClass != definingClass ||
+        ref.returnType != "Z" || ref.parameterTypes.isNotEmpty() || instructions.getOrNull(1)?.opcode != Opcode.MOVE_RESULT
+    ) {
+        throw PatchException("Long-press controls: $definingClass->$name no longer starts by asking whether a hold on Like does anything.")
+    }
+    if (2 in branchTargets()) {
+        throw PatchException("Long-press controls: a jump in $definingClass->$name lands after its hold question.")
+    }
+    return 1
+}
+
+/**
+ * Hands the hit test's first answer to the extension, which says yes, so Like looks where the
+ * press landed on every account and a press on the heart is never held at the hold speed (#675).
+ */
+internal fun MutableMethod.letLikeHitTestLook() {
+    val moveAt = likeHoldGateAnswer()
+    val register = (implementation!!.instructions[moveAt] as OneRegisterInstruction).registerA
+    addInstructions(
+        moveAt + 1,
+        """
+            invoke-static/range {v$register .. v$register}, $RAIL_HOLD_EXTENSION->likeChecksPress(I)Z
+            move-result v$register
+        """,
+    )
+}
+
 /** Whether the instruction is a Handler.removeCallbacks(Runnable) call. */
 internal fun Instruction.dropsCallbacks(): Boolean =
     opcode == Opcode.INVOKE_VIRTUAL && getReference<MethodReference>()?.let {
         it.definingClass == HANDLER && it.name == "removeCallbacks" &&
             it.parameterTypes.map(CharSequence::toString) == listOf(RUNNABLE)
+    } == true
+
+/** Whether the instruction is a Handler.postDelayed(Runnable, long) call. */
+internal fun Instruction.postsLater(): Boolean =
+    opcode == Opcode.INVOKE_VIRTUAL && getReference<MethodReference>()?.let {
+        it.definingClass == HANDLER && it.name == "postDelayed" &&
+            it.parameterTypes.map(CharSequence::toString) == listOf(RUNNABLE, "J")
     } == true
 
 /** Whether the instruction asks the hold ability's (FF)Z check. */
@@ -386,6 +436,33 @@ internal object HoldTouchFingerprint : Fingerprint(
             method.implementation?.instructions?.any { it.dropsCallbacks() } == true
     },
 )
+
+/**
+ * The touch listener some accounts get on the whole video, which opens the menu from a timer of its
+ * own. As a press lands it asks the hold ability's check too, with the press's place on the screen,
+ * and sets no timer for a hold. TikTok merges such listeners into one class, so this is the static
+ * method behind it: the one that takes a press and asks with its raw place.
+ */
+internal object MenuTimerTouchFingerprint : Fingerprint(
+    returnType = "Z",
+    filters = listOf(
+        methodCall(
+            opcode = Opcode.INVOKE_INTERFACE,
+            definingClass = EDGE_SPEEDUP_ABILITY,
+            returnType = "Z",
+            parameters = listOf("F", "F"),
+        ),
+    ),
+    custom = { method, _ ->
+        method.parameterTypes.map(CharSequence::toString).takeLast(2) == listOf(VIEW, "Landroid/view/MotionEvent;") &&
+            method.implementation?.instructions?.let { code ->
+                code.any { it.asksHoldCheck() } && code.any { it.readsRawPlace() } && code.none { it.postsLater() }
+            } == true
+    },
+)
+
+private fun Instruction.readsRawPlace() = opcode == Opcode.INVOKE_VIRTUAL &&
+    getReference<MethodReference>()?.let { it.definingClass == "Landroid/view/MotionEvent;" && it.name == "getRawX" } == true
 
 /** The Share button's view setup, which gives it and two of its children their long presses. */
 internal object ShareViewCreatedFingerprint : Fingerprint(
@@ -530,6 +607,72 @@ internal fun MutableMethod.routeHoldDrops() {
             "invoke-static {v${call.registerC}, v${call.registerD}}, $RAIL_HOLD_EXTENSION->holdDropped($HANDLER$RUNNABLE)V",
         )
     }
+}
+
+/**
+ * Sends the hold listener's one post, which starts the speed-up 300 ms after a press the check let
+ * through, through the extension, so a long press on that touch knows TikTok is holding it (#780).
+ */
+internal fun MutableMethod.routeHoldStart() {
+    val sites = implementation!!.instructions.withIndex().filter { it.value.postsLater() }.map { it.index }
+    if (sites.size != 1) throw PatchException("Long-press controls: $definingClass->$name posts its hold in ${sites.size} places, not one.")
+    val call = implementation!!.instructions[sites.single()] as FiveRegisterInstruction
+    replaceInstruction(
+        sites.single(),
+        "invoke-static {v${call.registerC}, v${call.registerD}, v${call.registerE}, v${call.registerF}}, " +
+            "$RAIL_HOLD_EXTENSION->holdPosted($HANDLER${RUNNABLE}J)Z",
+    )
+}
+
+/**
+ * Hands the hold check's answer to the extension as the press lands, with the cell the press is
+ * placed in and the press, so a hold never starts on a button that's drawn away from where TikTok
+ * looks for it (#675). The cell and the press are read from the listener's own parameters, so a
+ * build that writes over either is refused.
+ */
+internal fun MutableMethod.checkHoldAgainstDrawnButtons() {
+    val code = implementation!!.instructions.toList()
+    val asks = code.indices.filter { code[it].asksHoldCheck() }
+    if (asks.size != 1) throw PatchException("Long-press controls: $definingClass->$name runs its hold check in ${asks.size} places, not one.")
+    val moveAt = asks.single() + 1
+    if (code.getOrNull(moveAt)?.opcode != Opcode.MOVE_RESULT || moveAt + 1 in branchTargets()) {
+        throw PatchException("Long-press controls: $definingClass->$name no longer reads its hold check's answer on its own.")
+    }
+    val registers = implementation!!.registerCount
+    val press = registers - 1
+    val cell = registers - 2
+    if (press > 15) throw PatchException("Long-press controls: $definingClass->$name keeps its press past the registers the hook can reach.")
+    if (code.any { it.writes(press) || it.writes(cell) }) {
+        throw PatchException("Long-press controls: $definingClass->$name writes over its press or its cell.")
+    }
+    val answer = (code[moveAt] as OneRegisterInstruction).registerA
+    addInstructions(
+        moveAt + 1,
+        """
+            invoke-static {v$answer, v$cell, v$press}, $RAIL_HOLD_EXTENSION->holdStarts(I${VIEW}Landroid/view/MotionEvent;)Z
+            move-result v$answer
+        """,
+    )
+}
+
+/** Hands the menu timer's answer from the hold check to the extension, which knows a press the hold already has. */
+internal fun MutableMethod.keepMenuTimerOffHeldPress() {
+    val code = implementation!!.instructions.toList()
+    val asks = code.indices.filter { code[it].asksHoldCheck() }
+    if (asks.size != 1) throw PatchException("Long-press controls: $definingClass->$name runs its hold check in ${asks.size} places, not one.")
+    val moveAt = asks.single() + 1
+    if (code.getOrNull(moveAt)?.opcode != Opcode.MOVE_RESULT || moveAt + 1 in branchTargets()) {
+        throw PatchException("Long-press controls: $definingClass->$name no longer reads its hold check's answer on its own.")
+    }
+    val answer = (code[moveAt] as OneRegisterInstruction).registerA
+    if (answer > 15) throw PatchException("Long-press controls: $definingClass->$name keeps its answer past the registers the hook can reach.")
+    addInstructions(
+        moveAt + 1,
+        """
+            invoke-static {v$answer}, $RAIL_HOLD_EXTENSION->heldForMenu(Z)Z
+            move-result v$answer
+        """,
+    )
 }
 
 /** Sends each of the method's long-click sets through [hook], which wraps TikTok's listener. */

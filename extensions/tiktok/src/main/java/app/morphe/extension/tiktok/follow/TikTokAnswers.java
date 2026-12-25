@@ -19,8 +19,8 @@ import app.morphe.extension.shared.settings.HushfeedPause;
 import app.morphe.extension.shared.settings.preference.LogBufferManager;
 
 /**
- * What TikTok answered the last follow, like and sign-in step, in plain words, in the exported
- * report.
+ * What TikTok answered the last follow, like, comment and sign-in step, in plain words, in the
+ * exported report.
  *
  * <p>A follow TikTok takes and then undoes looks on screen like one that worked, and so does a
  * like it drops later (#579, Discussion 553). The answers are read for the refusal notices
@@ -29,11 +29,23 @@ import app.morphe.extension.shared.settings.preference.LogBufferManager;
  * known from a later profile read of the same account, which the follow probe makes while
  * logging is on. A sign-in step TikTok turns down says why only in its answer (error 7, "maximum
  * number of attempts", on a code it won't send, #455), so the last refusal is kept apart from
- * the last answer. No account id, video id, phone number, email or typed text is kept, and
- * nothing from a sign-in answer TikTok accepted.
+ * the last answer. A comment that won't post shows only "Tap to retry" (#654, #662), so the last
+ * answer to a comment is kept too, or the kind of failure when the call never got one, and the
+ * last LIVE comment's answer with which LIVE it went to (#110). Videos TikTok loads by id, as it
+ * does for one shared in a chat, are counted with how many came back empty, and the cards a chat
+ * shows for shared posts with how TikTok marked them (#523). No account
+ * id, video id, phone number, email or typed text is kept, and nothing from a sign-in answer
+ * TikTok accepted.
  */
 final class TikTokAnswers implements LogBufferManager.ReportSection {
     static final String TITLE = "WHAT TIKTOK ANSWERED";
+    /**
+     * TikTok's fallback icon types in its own order: Default, ServerError, Moderation, Loading,
+     * Restricted and Abnormal. A shared post says "Unavailable" for the last two.
+     */
+    private static final String[] CHAT_CARD_TYPES =
+            {"fine", "server error", "taken down", "loading", "restricted", "abnormal"};
+    /** After the names above, whose count it needs. */
     static final TikTokAnswers INSTANCE = new TikTokAnswers();
 
     private final Object lock = new Object();
@@ -49,6 +61,25 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
     private String lastSignInRefusal;
     private int signInsAccepted;
     private int signInsRefused;
+    private String lastComment;
+    private int commentsAccepted;
+    private int commentsRefused;
+    private int commentsFailed;
+    private String lastLiveChat;
+    private int liveChatsAccepted;
+    private int liveChatsRefused;
+    private int liveChatsFailed;
+    private int liveChatsElsewhere;
+    private int videosFound;
+    private int videosMissing;
+    private String lastMissingVideo;
+    /** How many chat cards came back with each of TikTok's fallback icon types, by its number. */
+    private final int[] chatCards = new int[CHAT_CARD_TYPES.length];
+    private int chatCardsOther;
+    private String lastRefusedCard;
+    private String lastCardFailure;
+    private static final int CARD_RESTRICTED = 4;
+    private static final int CARD_ABNORMAL = 5;
 
     private static final class Follow {
         final FollowDiagnostics.FollowRequestContext context;
@@ -76,6 +107,7 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
     }
 
     void clear() {
+        VideoLikeReadback.clear();
         synchronized (lock) {
             lastFollow = null;
             lastLike = null;
@@ -83,6 +115,15 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
             likesAccepted = likesRefused = 0;
             lastSignIn = lastSignInRefusal = null;
             signInsAccepted = signInsRefused = 0;
+            lastComment = null;
+            commentsAccepted = commentsRefused = commentsFailed = 0;
+            lastLiveChat = null;
+            liveChatsAccepted = liveChatsRefused = liveChatsFailed = liveChatsElsewhere = 0;
+            videosFound = videosMissing = 0;
+            lastMissingVideo = null;
+            java.util.Arrays.fill(chatCards, 0);
+            chatCardsOther = 0;
+            lastRefusedCard = lastCardFailure = null;
         }
     }
 
@@ -172,6 +213,9 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
         } else if (failed) {
             line.append(article).append(noun).append(" failed at ").append(clock(now))
                     .append(" (HTTP ").append(httpCode).append(')');
+        } else if (!verdict.acceptedStatus()) {
+            line.append(article).append(noun).append(" was unconfirmed at ").append(clock(now))
+                    .append(" (unreadable status)");
         } else {
             line.append("TikTok accepted ").append(article).append(noun).append(" at ").append(clock(now))
                     .append(" (status_code ").append(verdict.statusCode).append(')');
@@ -180,7 +224,160 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
         synchronized (lock) {
             lastLike = line.toString();
             if (refused) likesRefused++;
-            else if (!failed) likesAccepted++;
+            else if (!failed && verdict.acceptedStatus()) likesAccepted++;
+        }
+    }
+
+    /**
+     * The answer to a comment's publish call: whether TikTok took it, the code and message it
+     * gave, and whether a risk check was hidden just before. An answer with no status code isn't
+     * counted either way.
+     */
+    void comment(FollowVerdict verdict, String httpCode, boolean refused, boolean riskCheckHidden) {
+        long now = System.currentTimeMillis();
+        boolean failed = !refused && httpCode != null && httpCode.matches("[0-9]{3}") && httpCode.charAt(0) != '2';
+        boolean unread = !refused && !failed && !verdict.acceptedStatus();
+        StringBuilder line = new StringBuilder("comment: ");
+        if (refused) {
+            line.append("TikTok refused it at ").append(clock(now))
+                    .append(" (status_code ").append(verdict.statusCode);
+            if (!FollowVerdict.UNKNOWN.equals(verdict.statusMsg)) line.append(": ").append(verdict.statusMsg);
+            line.append(')');
+        } else if (failed) {
+            line.append("the request failed at ").append(clock(now)).append(" (HTTP ").append(httpCode).append(')');
+        } else if (unread) {
+            line.append("TikTok answered at ").append(clock(now)).append(" in a form this report doesn't read");
+        } else {
+            line.append("TikTok accepted it at ").append(clock(now))
+                    .append(" (status_code ").append(verdict.statusCode).append(')');
+        }
+        if (riskCheckHidden) line.append(", a risk check was hidden just before");
+        line.append(", ").append(hushfeedState());
+        synchronized (lock) {
+            lastComment = line.toString();
+            if (refused) commentsRefused++;
+            else if (failed) commentsFailed++;
+            else if (!unread) commentsAccepted++;
+        }
+    }
+
+    /** A comment's publish call that ended in an error before TikTok's answer could be read. */
+    void commentFailed(String failure, boolean riskCheckHidden) {
+        long now = System.currentTimeMillis();
+        StringBuilder line = new StringBuilder("comment: the request got no answer at ").append(clock(now))
+                .append(" (").append(failure).append(')');
+        if (riskCheckHidden) line.append(", a risk check was hidden just before");
+        line.append(", ").append(hushfeedState());
+        synchronized (lock) {
+            lastComment = line.toString();
+            commentsFailed++;
+        }
+    }
+
+    /**
+     * The answer to a LIVE comment and where it went (#110): whether TikTok took it, its code,
+     * and {@code where}, the LIVE it was sent to against the one TikTok entered last, in words.
+     * A comment from a LIVE opened from the feed was taken and still never showed to anyone
+     * else, so the count of those sent anywhere but the LIVE entered last is kept too.
+     */
+    void liveChat(FollowVerdict verdict, String httpCode, boolean refused, boolean riskCheckHidden,
+                  String where, boolean toLastEntered) {
+        long now = System.currentTimeMillis();
+        boolean failed = !refused && httpCode != null && httpCode.matches("[0-9]{3}") && httpCode.charAt(0) != '2';
+        boolean unread = !refused && !failed && !verdict.acceptedStatus();
+        StringBuilder line = new StringBuilder("LIVE chat: ");
+        if (refused) {
+            line.append("TikTok refused a comment at ").append(clock(now))
+                    .append(" (status_code ").append(verdict.statusCode);
+            if (!FollowVerdict.UNKNOWN.equals(verdict.statusMsg)) line.append(": ").append(verdict.statusMsg);
+            line.append(')');
+        } else if (failed) {
+            line.append("a comment's request failed at ").append(clock(now)).append(" (HTTP ").append(httpCode).append(')');
+        } else if (unread) {
+            line.append("TikTok answered a comment at ").append(clock(now)).append(" in a form this report doesn't read");
+        } else {
+            line.append("TikTok accepted a comment at ").append(clock(now))
+                    .append(" (status_code ").append(verdict.statusCode).append(')');
+        }
+        line.append(", sent ").append(where);
+        if (riskCheckHidden) line.append(", a risk check was hidden just before");
+        line.append(", ").append(hushfeedState());
+        synchronized (lock) {
+            lastLiveChat = line.toString();
+            if (refused) liveChatsRefused++;
+            else if (failed) liveChatsFailed++;
+            else if (!unread) liveChatsAccepted++;
+            if (!toLastEntered) liveChatsElsewhere++;
+        }
+    }
+
+    /** The answer to a video TikTok asked for by its id, as it does for one shared in a chat (#523). */
+    void videoLookup(boolean found, FollowVerdict verdict) {
+        String missing = found ? null : "last video TikTok sent nothing for: " + clock(System.currentTimeMillis())
+                + " (status_code " + verdict.statusCode
+                + (FollowVerdict.UNKNOWN.equals(verdict.statusMsg) ? "" : ": " + verdict.statusMsg)
+                + "), " + hushfeedState();
+        synchronized (lock) {
+            if (found) {
+                videosFound++;
+            } else {
+                videosMissing++;
+                lastMissingVideo = missing;
+            }
+        }
+    }
+
+    /**
+     * How TikTok marked the cards of an open chat (#523). A card it calls restricted or abnormal is
+     * one the chat shows as unavailable, whatever the video itself would answer.
+     *
+     * @param types each card's fallback icon type, an Integer or null
+     */
+    void chatCards(List<?> types, FollowVerdict verdict) {
+        String answer = clock(System.currentTimeMillis()) + " (status_code " + verdict.statusCode
+                + (FollowVerdict.UNKNOWN.equals(verdict.statusMsg) ? "" : ": " + verdict.statusMsg)
+                + "), " + hushfeedState();
+        synchronized (lock) {
+            if (types.isEmpty()) {
+                lastCardFailure = "last time TikTok sent no state for a chat's cards: " + answer;
+                return;
+            }
+            for (Object type : types) {
+                int number = type instanceof Integer ? (Integer) type : 0;
+                if (number < 0 || number >= chatCards.length) chatCardsOther++;
+                else chatCards[number]++;
+                if (number == CARD_RESTRICTED || number == CARD_ABNORMAL) {
+                    lastRefusedCard = "last chat card TikTok marked unavailable: " + answer;
+                }
+            }
+        }
+    }
+
+    /** The chat cards counted, or null before any came. The caller holds the lock. */
+    private String chatCardLine() {
+        StringBuilder line = new StringBuilder();
+        for (int type = 0; type < chatCards.length; type++) {
+            if (chatCards[type] == 0) continue;
+            line.append(line.length() == 0 ? "" : ", ").append(chatCards[type]).append(' ').append(CHAT_CARD_TYPES[type]);
+        }
+        if (chatCardsOther > 0) {
+            line.append(line.length() == 0 ? "" : ", ").append(chatCardsOther).append(" something else");
+        }
+        return line.length() == 0 ? null
+                : "cards in chats (shared posts) TikTok checked since it started: " + line;
+    }
+
+    /** A LIVE comment's send that ended in an error before TikTok's answer could be read (#110). */
+    void liveChatFailed(String failure, boolean riskCheckHidden, String where, boolean toLastEntered) {
+        long now = System.currentTimeMillis();
+        StringBuilder line = new StringBuilder("LIVE chat: a comment got no answer at ").append(clock(now))
+                .append(" (").append(failure).append("), sent ").append(where);
+        if (riskCheckHidden) line.append(", a risk check was hidden just before");
+        line.append(", ").append(hushfeedState());
+        synchronized (lock) {
+            lastLiveChat = line.toString();
+            liveChatsFailed++;
+            if (!toLastEntered) liveChatsElsewhere++;
         }
     }
 
@@ -286,9 +483,12 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
         List<String> puzzle = VerifyTraffic.reportLines();
         // The two counts Count my likes and follows keeps, numbers only (#619).
         String counted = app.morphe.extension.tiktok.interaction.LikeFollowCount.reportLine();
+        String videoCheck = VideoLikeReadback.line();
         synchronized (lock) {
-            if (lastFollow == null && lastLike == null && lastSignIn == null && puzzle.isEmpty()
-                    && counted == null) return lines;
+            String chatCardLine = chatCardLine();
+            if (lastFollow == null && lastLike == null && lastComment == null && lastLiveChat == null
+                    && lastSignIn == null && lastMissingVideo == null && chatCardLine == null
+                    && lastCardFailure == null && puzzle.isEmpty() && counted == null) return lines;
             if (counted != null) lines.add(counted);
             if (lastFollow != null) {
                 lines.add(lastFollow.line);
@@ -304,6 +504,18 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
                 lines.add(lastLike);
                 lines.add("likes since TikTok started: " + likesAccepted + " accepted, "
                         + likesRefused + " refused");
+                if (videoCheck != null) lines.add(videoCheck);
+            }
+            if (lastComment != null) {
+                lines.add(lastComment);
+                lines.add("comments since TikTok started: " + commentsAccepted + " accepted, "
+                        + commentsRefused + " refused, " + commentsFailed + " failed");
+            }
+            if (lastLiveChat != null) {
+                lines.add(lastLiveChat);
+                lines.add("LIVE chat since TikTok started: " + liveChatsAccepted + " accepted, "
+                        + liveChatsRefused + " refused, " + liveChatsFailed + " failed, "
+                        + liveChatsElsewhere + " sent anywhere but the LIVE entered last");
             }
             if (lastSignIn != null) {
                 lines.add(lastSignIn);
@@ -314,6 +526,14 @@ final class TikTokAnswers implements LogBufferManager.ReportSection {
                 lines.add("sign-in steps since TikTok started: " + signInsAccepted + " accepted, "
                         + signInsRefused + " turned down");
             }
+            if (lastMissingVideo != null) {
+                lines.add("videos loaded by ID (chats, links) since TikTok started: " + videosFound
+                        + " came back, " + videosMissing + " came back empty");
+                lines.add(lastMissingVideo);
+            }
+            if (chatCardLine != null) lines.add(chatCardLine);
+            if (lastRefusedCard != null) lines.add(lastRefusedCard);
+            if (lastCardFailure != null) lines.add(lastCardFailure);
         }
         lines.addAll(puzzle);
         lines.add("android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")");

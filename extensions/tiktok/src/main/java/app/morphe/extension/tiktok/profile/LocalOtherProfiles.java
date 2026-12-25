@@ -397,6 +397,11 @@ public final class LocalOtherProfiles {
         return context != null && LocalProfileCounts.validUid(uid) && file(context, uid, kind).isFile();
     }
 
+    /** A bounded, cropped avatar for a one-time preview. No profile or file is changed. */
+    public static Bitmap prepareAvatar(InputStream in) throws IOException {
+        return prepare(in, Picture.AVATAR).picture;
+    }
+
     /** A picked picture made ready to keep, not kept yet. */
     public static final class Prepared {
         final Bitmap picture;
@@ -568,15 +573,15 @@ public final class LocalOtherProfiles {
             File kept = keptCover(user);
             if (kept == null) return original;
             List<String> local = new ArrayList<>(1);
-            local.add(coverAddress(kept));
+            local.add(pictureAddress(kept));
             return local;
         } catch (Throwable error) {
             return original;
         }
     }
 
-    /** The kept cover's file with its time in the address, so a newly picked one isn't taken from TikTok's image cache. */
-    static String coverAddress(File kept) {
+    /** A kept picture's file with its time in the address, so a newly picked one isn't taken from TikTok's image cache. */
+    static String pictureAddress(File kept) {
         return android.net.Uri.fromFile(kept).buildUpon()
                 .appendQueryParameter("t", String.valueOf(kept.lastModified())).build().toString();
     }
@@ -601,7 +606,7 @@ public final class LocalOtherProfiles {
     /**
      * From the profile root's slot reader (ProfileRootBaseComponent) as it answers the
      * profile_background slot (#599): the profile's ProfileUser, the background components TikTok
-     * has for it, TikTok's ProfileComponents class and its JSON reader. On 48.2.1 someone else's
+     * has for it, TikTok's ProfileComponents class and its JSON reader. On 48.3.3 someone else's
      * profile comes from the server with no background at all, so TikTok never built one there and
      * {@link #onCover} never ran. With a cover kept for that account, this hands back a picture
      * background made of the cover's file, read by TikTok's own reader the way the server's would
@@ -636,7 +641,7 @@ public final class LocalOtherProfiles {
                 Logger.printDebug(() -> "Local edits on other profiles: TikTok's JSON reader has no (String, Class) read, so a kept cover can't make a banner");
                 return null;
             }
-            Object made = read.invoke(null, bannerJson(coverAddress(kept)), type);
+            Object made = read.invoke(null, bannerJson(pictureAddress(kept)), type);
             if (!type.isInstance(made)) {
                 Logger.printDebug(() -> "Local edits on other profiles: TikTok's JSON reader made no background of a kept cover");
                 return null;
@@ -675,7 +680,7 @@ public final class LocalOtherProfiles {
 
     /** The reader's one static {@code (String, Class) -> Object} method, or null when there isn't exactly one. */
     @Nullable
-    private static java.lang.reflect.Method jsonReader(Class<?> reader) {
+    static java.lang.reflect.Method jsonReader(Class<?> reader) {
         java.lang.reflect.Method known = jsonRead;
         if (known != null && known.getDeclaringClass() == reader) return known;
         java.lang.reflect.Method found = null;
@@ -758,7 +763,9 @@ public final class LocalOtherProfiles {
         try {
             if (avatar == null) return;
             HookStatus.bound(FAMILY, "avatar bind");
-            show(avatar, Reflect.string(user, "getUid", "uid"), Picture.AVATAR);
+            String uid = Reflect.string(user, "getUid", "uid");
+            ProfilePhotoPlus.bound(avatar, uid);
+            show(avatar, uid, Picture.AVATAR);
         } catch (Throwable error) {
             Logger.printException(() -> "Local edits on other profiles: could not reach the avatar", error);
         }
@@ -818,6 +825,61 @@ public final class LocalOtherProfiles {
         onMessageAvatar(view, null);
     }
 
+    /**
+     * From the chat's top bar when the other account blocked you (#599): its AvatarComponentView
+     * and the chat's IMUser, just before TikTok puts its "Account not found" picture there. No
+     * avatar loader runs for that chat, so {@link #onMessageAvatar} never sees it. Never throws.
+     */
+    public static void onBlockedChatAvatar(Object view, Object user) {
+        try {
+            if (!(view instanceof View)) return;
+            HookStatus.bound(FAMILY, "blocked chat avatar");
+            show((View) view, Reflect.string(user, "getUid", "uid"), Picture.AVATAR);
+        } catch (Throwable error) {
+            Logger.printException(() -> "Local edits on other profiles: could not reach a blocked chat's avatar", error);
+        }
+    }
+
+    /**
+     * From the bar over a video someone sent you in a chat (VideoExposeSharerInformationVM, #599),
+     * as TikTok builds its state: the video's sharer, TikTok's nickname for them and their avatar
+     * thumb. With a picture kept for that account, hands back a copy of the avatar's model whose
+     * only address is the kept file, so the bar loads that. The sharer's own model isn't changed.
+     * TikTok's avatar otherwise, and when the nickname shows the sharer isn't the one the bar was
+     * handed. Never throws.
+     */
+    @Nullable
+    public static Object sharerAvatar(@Nullable Object sharer, @Nullable String nickname, @Nullable Object avatar) {
+        try {
+            HookStatus.bound(FAMILY, "sharer avatar");
+            Context context = Utils.getContext();
+            if (sharer == null || avatar == null || context == null || !enabled()) return avatar;
+            if (!java.util.Objects.equals(Reflect.string(sharer, "getNickname", "nickname"), nickname)) return avatar;
+            String uid = Reflect.string(sharer, "getUid", "uid");
+            if (!otherAccount(uid)) return avatar;
+            File kept = file(context, uid, Picture.AVATAR);
+            if (!kept.isFile()) return avatar;
+            return pointedAt(avatar, pictureAddress(kept));
+        } catch (Throwable error) {
+            Logger.printException(() -> "Local edits on other profiles: could not show a sharer's picture", error);
+            return avatar;
+        }
+    }
+
+    /** A new picture model of {@code model}'s own class whose one address is {@code address}. */
+    static Object pointedAt(Object model, String address) throws ReflectiveOperationException {
+        Class<?> type = model.getClass();
+        java.lang.reflect.Constructor<?> maker = type.getDeclaredConstructor();
+        maker.setAccessible(true);
+        Object made = maker.newInstance();
+        List<String> addresses = new ArrayList<>(1);
+        addresses.add(address);
+        type.getMethod("setUrlList", List.class).invoke(made, addresses);
+        type.getMethod("setUri", String.class).invoke(made, address);
+        type.getMethod("setUrlKey", String.class).invoke(made, address);
+        return made;
+    }
+
     private static final class Shown {
         final String uid;
         final Picture kind;
@@ -828,12 +890,43 @@ public final class LocalOtherProfiles {
         }
     }
 
+    /** Drawn once, only when requested. No file, model or upload is involved (#622). */
+    private static final class Placeholder {
+        static final Bitmap AVATAR = draw();
+
+        private static Bitmap draw() {
+            Bitmap bitmap = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(0xff616974);
+            Canvas canvas = new Canvas(bitmap);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(0xffe4e8ed);
+            canvas.drawCircle(80, 59, 29, paint);
+            canvas.drawOval(24, 98, 136, 192, paint);
+            return bitmap;
+        }
+    }
+
+    private static boolean hideMyPhoto(View target, @Nullable String uid, Picture kind) {
+        if (kind != Picture.AVATAR || !LocalProfileAppearance.ownProfile(uid, Settings.HIDE_MY_PROFILE_PHOTO)) {
+            return false;
+        }
+        wear(target, Placeholder.AVATAR, kind);
+        return true;
+    }
+
+    /** Changing the switch also updates the profile already open under Settings. */
+    public static void refreshMyPhoto() {
+        String uid = SignedInUser.id();
+        if (LocalProfileCounts.validUid(uid)) refresh(uid);
+    }
+
     /** Draws the kept picture over {@code target}, or takes ours off when there's none to show. */
     static void show(View target, @Nullable String uid, Picture kind) {
         synchronized (SHOWN) {
             if (uid == null) SHOWN.remove(target);
             else SHOWN.put(target, new Shown(uid, kind));
         }
+        if (hideMyPhoto(target, uid, kind)) return;
         Context context = target.getContext();
         if (uid == null || context == null || !enabled() || !otherAccount(uid)) {
             clear(target);
@@ -855,7 +948,8 @@ public final class LocalOtherProfiles {
             // the screen may never get.
             Utils.runOnMainThread(() -> {
                 if (!stillShowing(target, uid, kind)) return;
-                if (read != null && enabled()) wear(target, read, kind);
+                if (hideMyPhoto(target, uid, kind)) return;
+                if (read != null && enabled() && otherAccount(uid)) wear(target, read, kind);
                 else clear(target);
             });
         });
@@ -871,8 +965,15 @@ public final class LocalOtherProfiles {
 
     private static void wear(View target, Bitmap bitmap, Picture kind) {
         Drawable current = target.getForeground();
-        if (current instanceof Overlay && ((Overlay) current).bitmap == bitmap) return;
-        if (!(current instanceof Overlay)) {
+        if (current instanceof Overlay && ((Overlay) current).owner != null) {
+            // Put there for the avatar view around it. This one is bound on its own now.
+            ((Overlay) current).owner.takeOff();
+            current = target.getForeground();
+        }
+        if (current instanceof Overlay) {
+            if (((Overlay) current).bitmap == bitmap) return;
+            ((Overlay) current).takeOff();
+        } else {
             synchronized (ORIGINAL) {
                 ORIGINAL.put(target, current);
             }
@@ -882,7 +983,9 @@ public final class LocalOtherProfiles {
     }
 
     private static void clear(View target) {
-        if (!(target.getForeground() instanceof Overlay)) return;
+        Drawable current = target.getForeground();
+        if (!(current instanceof Overlay) || ((Overlay) current).owner != null) return;
+        ((Overlay) current).takeOff();
         Drawable original;
         synchronized (ORIGINAL) {
             original = ORIGINAL.remove(target);
@@ -905,7 +1008,9 @@ public final class LocalOtherProfiles {
         for (int index = 0; index < bound.size(); index++) {
             View view = bound.get(index);
             Picture kind = kinds.get(index);
-            Utils.runOnMainThread(() -> show(view, uid, kind));
+            Utils.runOnMainThread(() -> {
+                if (stillShowing(view, uid, kind)) show(view, uid, kind);
+            });
         }
     }
 
@@ -984,7 +1089,9 @@ public final class LocalOtherProfiles {
 
     /**
      * The picture filling its bounds, cropped from the centre, round for a profile picture. Worn
-     * by a whole avatar view, a profile picture fills the avatar showing in it instead.
+     * by a whole avatar view, a profile picture goes on the avatar showing in it instead, so what
+     * TikTok draws above that avatar (your own profile's "+") stays on top (#783). Until it's
+     * there, and wherever it can't go, it's drawn from here over the avatar's place.
      */
     static final class Overlay extends Drawable {
         final Bitmap bitmap;
@@ -994,21 +1101,74 @@ public final class LocalOtherProfiles {
         private final Matrix matrix = new Matrix();
         private final Rect area = new Rect();
         private boolean placed;
+        /** The avatar view's picture this one was put on the avatar for, null for a view bound itself. */
+        @Nullable final Overlay owner;
+        /** The avatar wearing {@link #onAvatar} for this one, and the foreground it had before. */
+        @Nullable private View avatar;
+        @Nullable private Overlay onAvatar;
+        @Nullable private Drawable before;
+        private boolean moving;
 
         Overlay(Bitmap bitmap, boolean round) {
+            this(bitmap, round, null);
+        }
+
+        private Overlay(Bitmap bitmap, boolean round, @Nullable Overlay owner) {
             this.bitmap = bitmap;
             this.round = round;
+            this.owner = owner;
             shader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             paint.setShader(shader);
         }
 
-        /** Where to draw: the avatar showing in the view this covers, or this drawable's bounds. */
+        /** Whether {@code shown} already wears the picture, put there from here or bound on its own. */
+        private boolean wornBy(View shown) {
+            Drawable current = shown.getForeground();
+            return current != null && (current == onAvatar
+                    || current instanceof Overlay && ((Overlay) current).bitmap == bitmap);
+        }
+
+        /** Moves the picture onto the avatar {@code host} shows now, off the one it showed before. */
+        private void moveOnto(ViewGroup host) {
+            moving = false;
+            if (host.getForeground() != this) return;
+            View shown = shownAvatar(host);
+            if (shown != null && shown == avatar && wornBy(shown)) return;
+            takeOff();
+            // An avatar bound on its own keeps what it was given.
+            if (shown == null || shown.getForeground() instanceof Overlay) return;
+            avatar = shown;
+            before = shown.getForeground();
+            onAvatar = new Overlay(bitmap, round, this);
+            shown.setForeground(onAvatar);
+            invalidateSelf();
+        }
+
+        /** Gives the avatar its own foreground back, unless TikTok already set another. */
+        void takeOff() {
+            if (avatar != null && avatar.getForeground() == onAvatar) avatar.setForeground(before);
+            avatar = null;
+            onAvatar = null;
+            before = null;
+        }
+
+        /**
+         * Where to draw: the avatar showing in the view this covers, or this drawable's bounds.
+         * Null when there's nothing to draw here, the avatar wearing the picture itself included.
+         */
         @Nullable private Rect area() {
             Callback callback = getCallback();
-            if (!round || !(callback instanceof ViewGroup)) return getBounds();
+            if (!round || owner != null || !(callback instanceof ViewGroup)) return getBounds();
             ViewGroup host = (ViewGroup) callback;
             View shown = shownAvatar(host);
-            if (shown == null || !placeIn(host, shown, area)) return null;
+            boolean worn = shown != null && wornBy(shown);
+            if (!moving && (avatar != null && avatar != shown || shown != null && !worn)) {
+                // After this frame: a view's foreground can't change while it's being drawn. The
+                // main thread's own queue, since a view's post waits for an attach.
+                moving = true;
+                Utils.runOnMainThread(() -> moveOnto(host));
+            }
+            if (shown == null || worn || !placeIn(host, shown, area)) return null;
             if (!placed) {
                 placed = true;
                 Logger.printDebug(() -> "Local edits on other profiles: the picture covers "

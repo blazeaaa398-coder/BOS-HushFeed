@@ -20,7 +20,7 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 /**
  * The bottom-button trigger behind the Not interested, Interested and Follow buttons TikTok puts
- * under some videos (#439). They are TikTok's "relation buttons": res/b/b5y.xml on 48.2.1, one
+ * under some videos (#439). They are TikTok's "relation buttons": res/b/b5y.xml on 48.2.3, one
  * frame holding the two pills and a Follow button, mounted in the feed's bottom button container.
  * The Anole interest_feedback component Hide surveys already drops is another renderer of the same
  * question, and the buttons kept showing for people TikTok sent this one.
@@ -118,6 +118,32 @@ internal fun resolveEarlyFeedbackButtons(
 /** With Hide surveys on the trigger answers false, which is what a video with no survey gets. */
 internal fun MutableMethod.dropEarlyFeedbackButtons(patch: String) =
     returnBooleanWhenOn(patch, EARLY_FEEDBACK_SWITCH, false)
+
+/**
+ * The Follow button by itself under a video (#777). TikTok asks for it on a video opened from some
+ * of its friend and follow pages, and its trigger reads that from the page, never from the two
+ * questions above. It's mounted in the same container and looks like the pair with one pill.
+ */
+internal const val FOLLOW_BUTTON_TRIGGER = "Lcom/ss/android/ugc/aweme/feed/assem/ffpbutton/FollowButtonFFPTrigger;"
+internal const val FOLLOW_BUTTON_SWITCH = "Lapp/morphe/extension/tiktok/feed/FeedOverlayControls;->followButtonHidden()Z"
+
+/** The Follow button trigger's answer to [base]'s mount question; [methodsOf] as below. */
+internal fun resolveFollowButton(
+    patch: String,
+    base: ClassDef,
+    methodsOf: (String) -> Iterable<MutableMethod>?,
+): MutableMethod {
+    val question = mountQuestionName(base)
+        ?: throw PatchException("$patch: $CELL_TRIGGER no longer has one question deciding a mount.")
+    val answer = methodsOf(FOLLOW_BUTTON_TRIGGER)?.mountAnswer(question)
+        ?: throw PatchException("$patch: $FOLLOW_BUTTON_TRIGGER doesn't answer $question.")
+    answer.checkBooleanWhenOn(patch)
+    return answer
+}
+
+/** With Hide surveys on the trigger answers false, which is what a page that didn't ask gets. */
+internal fun MutableMethod.dropFollowButton(patch: String) =
+    returnBooleanWhenOn(patch, FOLLOW_BUTTON_SWITCH, false)
 
 /** Finds both from the trigger's question; [methodsOf] lists a class's methods by type, or null. */
 internal fun resolveRelationButtons(

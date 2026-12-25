@@ -5,8 +5,12 @@
 
 package app.morphe.extension.tiktok.spoof.sim;
 
+import android.content.Context;
+import android.telephony.TelephonyManager;
+
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.tiktok.follow.VerifyTraffic;
 import app.morphe.extension.tiktok.settings.Settings;
 
 @SuppressWarnings("unused")
@@ -147,5 +151,43 @@ public class SpoofSimPatch {
         Logger.printDebug(() -> "Spoofing " + (mcc ? "cell MCC" : "cell MNC")
                 + " to: " + replacement);
         return replacement;
+    }
+
+    /**
+     * The network code TikTok's security SDK puts in the device report it signs requests with
+     * (#612), read after the getter above has answered the preset. A puzzle request goes out with
+     * the phone's own SIM (RegionSpoof's verify fill), so with the preset in the report the two
+     * named different networks, and a solved puzzle came straight back until Hushfeed was paused.
+     * With SIM spoof on the report gets the phone's own network code, the one the puzzle request
+     * carries, or nothing when the phone has none. Off, it's what TikTok read.
+     *
+     * <p>Where the network stack keeps the preset, on a VPN or with a SIM from where TikTok is
+     * restricted, everything else TikTok is told is the preset, and naming the real network here
+     * was the one thing that wasn't: shared videos came up as unavailable (#523). There the
+     * report keeps the preset, and so does the puzzle request.
+     */
+    public static String securityCheckOperator(String value) {
+        if (isContextNotSet("securityOperator")) return value;
+        if (!Settings.SIM_SPOOF.get()) return value;
+        try {
+            TelephonyManager phone = (TelephonyManager) Utils.getContext().getSystemService(Context.TELEPHONY_SERVICE);
+            if (phone == null) return value;
+            String kept = NetworkStackSim.keptReason();
+            if (kept != null) {
+                VerifyTraffic.changed("Override SIM details gives TikTok's security check the preset, "
+                        + "as TikTok's servers have it (" + kept + ")");
+                return value;
+            }
+            String own = phone.getNetworkOperator();
+            String answer = own == null ? "" : own;
+            if (!answer.equals(value)) {
+                VerifyTraffic.letThrough("Override SIM details let TikTok's security check read the phone's own network");
+                Logger.printDebug(() -> "Security check network code: the phone's own, not the preset");
+            }
+            return answer;
+        } catch (RuntimeException failure) {
+            Logger.printException(() -> "Security check network code unreadable, left as TikTok read it", failure);
+            return value;
+        }
     }
 }

@@ -670,8 +670,9 @@ public class PrivacySwitchesTest {
     }
 
     @Test public void searchHistoryIsSkippedOnlyWhileThePatchedSwitchIsOnAndHushfeedRuns() {
-        assertEquals("the patch is in the default selection, so its switch starts off",
-                Boolean.FALSE, Settings.STOP_SEARCH_HISTORY.defaultValue);
+        // BOS fork: stop-search-history starts on.
+        assertEquals("BOS default: its switch starts on",
+                Boolean.TRUE, Settings.STOP_SEARCH_HISTORY.defaultValue);
         Settings.STOP_SEARCH_HISTORY.save(true);
         assertFalse("a build without the patch never skips a write", SearchHistoryRecording.shouldSkip());
 
@@ -693,10 +694,12 @@ public class PrivacySwitchesTest {
     }
 
     @Test public void viewReportsAreHeldBackOnlyWhileTheSwitchIsOnAndHushfeedRuns() {
-        assertEquals("picking the patch isn't enough, since people use Watch history",
-                Boolean.FALSE, Settings.STOP_WATCH_HISTORY.defaultValue);
+        // BOS fork: stop-watch-history starts on.
+        assertEquals("BOS default: its switch starts on",
+                Boolean.TRUE, Settings.STOP_WATCH_HISTORY.defaultValue);
+        Settings.STOP_WATCH_HISTORY.save(false);
         SettingsStatus.watchHistoryEnabled = true;
-        assertFalse("off by default: TikTok reports the view", WatchHistoryRecording.shouldSkip());
+        assertFalse("off: TikTok reports the view", WatchHistoryRecording.shouldSkip());
 
         Settings.STOP_WATCH_HISTORY.save(true);
         assertTrue("on: both senders leave before building a report", WatchHistoryRecording.shouldSkip());

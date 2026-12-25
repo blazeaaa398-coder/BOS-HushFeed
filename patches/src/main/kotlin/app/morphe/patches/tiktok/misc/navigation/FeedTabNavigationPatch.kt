@@ -288,7 +288,7 @@ internal fun MutableMethod.offerBottomTabIcons() {
 @Suppress("unused")
 val feedTabNavigationPatch = bytecodePatch(
     name = "Feed tab navigation",
-    description = "Lets you hide feed and bottom tabs you don't use, put Discover or Community in the " +
+    description = "Lets you hide feed and bottom tabs you don't use, put Discover, Community or Shop in the " +
         "bottom bar and Friends in the top tabs, rename the bottom tabs, pick the bottom bar's icons and height, " +
         "choose the tab TikTok opens on, stop For You reloading when you tap Home and hold " +
         "Profile to open your Watch history. In TikTok Lite, it can hide feed and bottom tabs. Starts off, " +
@@ -530,6 +530,18 @@ val feedTabNavigationPatch = bytecodePatch(
                 val method = if (declared) fingerprint.method else fingerprint.methodOrNull
                 method?.answerThrough("$DISCOVER_TAB_CLASS_DESCRIPTOR->$answer")
             }
+            // So do both Shop tabs, along with the two dozen places that ask where Shop is (#772).
+            val shop = ShopInBottomBarFingerprint.methodOrNull?.let { bottom ->
+                ShopOnTopFingerprint.methodOrNull?.let { top -> shopChecks(bottom, top) { classDefByOrNull(it) } }
+            }
+            if (declared && shop == null) {
+                throw PatchException("Feed tab navigation: the Shop tabs no longer share one account check.")
+            }
+            shop?.answers()?.forEach { (check, answer) ->
+                mutableClassDefBy(check.definingClass).methods.single {
+                    it.name == check.name && it.returnType == "Z" && it.parameterTypes.isEmpty()
+                }.answerThrough("$DISCOVER_TAB_CLASS_DESCRIPTOR->$answer")
+            }
             SettingsStatusLoadFingerprint.method.addInstruction(
                 0,
                 "invoke-static {}, Lapp/morphe/extension/tiktok/settings/SettingsStatus;->enableDiscoverTab()V",
@@ -583,6 +595,24 @@ val feedTabNavigationPatch = bytecodePatch(
                 addInstructionsAtControlFlowLabel(index, "invoke-static {}, $FEED_REFRESH_CLASS_DESCRIPTOR->refreshFromWrapper()V")
             }
         }
+
+        // Refresh For You in a held Home tab's menu (#790) goes through that wrapper too, on the
+        // page TikTok put up last. p1 is the stub's spare argument, so the body needs no register
+        // the compiled stub may lack.
+        mutableClassDefBy(FOR_YOU_FRAGMENT).methods.single { it.name == "onViewCreated" }.addInstruction(
+            0,
+            "invoke-static/range {p0 .. p0}, $FEED_REFRESH_CLASS_DESCRIPTOR->forYouIs(Ljava/lang/Object;)V",
+        )
+        mutableClassDefBy(FEED_REFRESH_CLASS_DESCRIPTOR).methods.single { it.name == "startRefresh" }.addInstructions(
+            0,
+            """
+                check-cast p0, $FOR_YOU_FRAGMENT
+                const/4 p1, 0x1
+                invoke-virtual { p0, p1 }, $FOR_YOU_FRAGMENT->${ForYouRefreshWrapperFingerprint.method.name}(Z)Z
+                move-result p1
+                return p1
+            """,
+        )
 
         // A pull down is kept at the refresh panel's pull listener, before it asks the fragment
         // to refresh and before it tells the feed and the fragment's other refresh listeners, any

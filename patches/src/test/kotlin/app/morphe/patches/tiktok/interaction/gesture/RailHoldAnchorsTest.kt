@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
@@ -173,31 +174,53 @@ class RailHoldAnchorsTest {
     }
 
     @Test
-    fun `Favorites' bind clears the button once and gives it only a click when signed out, on every fixture`() {
+    fun `Favorites' bind clears each button and gives it only a click when signed out, on every fixture`() {
         for (apk in Fixtures.apks()) {
-            val build = Build(apk)
-            val assem = build.byType.getValue(VIDEO_FAVORITE_ASSEM)
-            val taken = assem.methods.filter { FavoritesBindFingerprint.takes(it, assem) }
-            assertEquals("${apk.name}: ${taken.map { it.name }}", 1, taken.size)
-            val bind = taken.single()
-            val sites = bind.favoritesBindSites()
-            val instructions = bind.implementation!!.instructions.toList()
-            // The touch listener that starts TikTok's long press goes on the same button, after the clear.
-            val installs = instructions.indices.filter { instructions[it].setsTouch() && it != sites.clearAt }
-            assertEquals("${apk.name}: the bind sets ${installs.size} touch listeners besides the clear", 1, installs.size)
-            assertEquals(sites.clearButton, (instructions[installs.single()] as FiveRegisterInstruction).registerC)
-            assertTrue("${apk.name}: the clear no longer comes first", sites.clearAt < installs.single() && sites.clearAt < sites.plainClickAt)
-            assertEquals("${apk.name}: the plain click goes to another view", sites.clearButton, sites.plainClickButton)
-            // Signed out, the login check jumps straight to the plain click (#499).
-            val login = instructions.indexOfFirst {
-                it.getReference<MethodReference>()?.let { call -> call.name == "isLogin" && call.returnType == "Z" } == true
+            val assem = Build(apk).byType.getValue(VIDEO_FAVORITE_ASSEM)
+            val bind = MutableMethod(assem.methods.single { FavoritesBindFingerprint.takes(it, assem) })
+            bind.giveFavoritesItsOwnHold()
+            val code = bind.implementation!!.instructions.toList()
+            fun hooks(name: String) = code.indices.filter { index ->
+                code[index].getReference<MethodReference>()?.let {
+                    it.definingClass == RAIL_HOLD_EXTENSION && it.name == name
+                } == true
             }
-            assertTrue("${apk.name}: the bind no longer asks whether you're signed in", login >= 0)
-            assertEquals(Opcode.MOVE_RESULT, instructions[login + 1].opcode)
-            val signedOut = instructions[login + 2]
-            assertEquals("${apk.name}: the login answer isn't tested for no", Opcode.IF_EQZ, signedOut.opcode)
-            assertTrue("${apk.name}: signed out doesn't reach the plain click",
-                instructions.runsOnto(instructions.targetOf(login + 2), sites.plainClickAt))
+            val plain = hooks("favoritesClickOnly")
+            val reset = hooks("favoritesBound")
+            val touches = code.indices.filter { code[it].setsTouch() }
+            val routes = if (Fixtures.versionOf(apk) == "48.3.3") 2 else 1
+            assertEquals(routes, plain.size)
+            assertEquals(routes * 2, touches.size)
+            assertEquals(if (routes == 2) 3 else 1, reset.size)
+            for ((index, click) in plain.withIndex()) {
+                val clear = touches[index * 2]
+                val install = touches[index * 2 + 1]
+                val button = (code[clear] as FiveRegisterInstruction).registerC
+                assertEquals(button, (code[install] as FiveRegisterInstruction).registerC)
+                assertEquals(button, (code[click + 1] as FiveRegisterInstruction).registerD)
+                assertEquals(button, (code[click] as RegisterRangeInstruction).startRegister)
+                assertTrue(clear in 0 until click && clear + 1 in reset)
+                assertEquals(button, (code[clear + 1] as RegisterRangeInstruction).startRegister)
+                // The cached path swaps from plain to native without clearing the listener first.
+                if (routes == 2 && index == 0) {
+                    assertTrue(install + 1 in reset)
+                    assertEquals(button, (code[install + 1] as RegisterRangeInstruction).startRegister)
+                }
+            }
+            val logins = code.indices.filter {
+                code[it].getReference<MethodReference>()?.let { call -> call.name == "isLogin" && call.returnType == "Z" } == true
+            }
+            assertEquals(routes, logins.size)
+            for (login in logins) {
+                assertEquals(Opcode.MOVE_RESULT, code[login + 1].opcode)
+                assertEquals(Opcode.IF_EQZ, code[login + 2].opcode)
+                val out = code.targetOf(login + 2)
+                if (login == logins.last()) {
+                    assertTrue("signed out doesn't reach the plain click", code.runsOnto(out, plain.last()))
+                } else {
+                    assertTrue("the cached listener has no plain path", plain.first() in code.reachedFrom(out, -1))
+                }
+            }
         }
     }
 
@@ -267,6 +290,68 @@ class RailHoldAnchorsTest {
         assertThrows(PatchException::class.java) { favoritesHitTest { null } }
     }
 
+    /**
+     * #675: Like's answer to the hold check first asks whether a hold on Like does anything on the
+     * account (the held-Like repost's gates), and a no returns "not on me" without looking where
+     * the press is, so the hold played a press on the heart at the hold speed. Like's long press
+     * asks the same question. The hit test's answer goes through the extension, and the long press
+     * keeps asking TikTok.
+     */
+    @Test
+    fun `Like's hit test hands its hold question to the extension, and its long press asks the same one, on every fixture`() {
+        for (apk in Fixtures.apks()) {
+            val build = Build(apk)
+            val hitTest = likeHitTest { build.byType[it] }
+            assertEquals(DIGG_CLASS, hitTest.definingClass)
+            val stockCode = hitTest.implementation!!.instructions.toList()
+            val answerAt = hitTest.likeHoldGateAnswer()
+            assertEquals(1, answerAt)
+            val gate = stockCode[0].getReference<MethodReference>()!!
+            // A no turns the press down at once: the branch on the answer skips a return of false.
+            val answer = (stockCode[answerAt] as OneRegisterInstruction).registerA
+            val branchAt = (answerAt + 1 until stockCode.size).first { stockCode[it] is OffsetInstruction }
+            assertEquals("${apk.name}: the hold question isn't branched on next", Opcode.IF_NEZ, stockCode[branchAt].opcode)
+            assertEquals(answer, (stockCode[branchAt] as OneRegisterInstruction).registerA)
+            val no = stockCode[branchAt + 1]
+            assertEquals("${apk.name}: a no doesn't return at once", Opcode.RETURN, no.opcode)
+            val noRegister = (no as OneRegisterInstruction).registerA
+            val zero = stockCode.subList(answerAt + 1, branchAt).single {
+                it.opcode == Opcode.CONST_4 && (it as OneRegisterInstruction).registerA == noRegister
+            }
+            assertEquals("${apk.name}: a no isn't false", 0L,
+                (zero as NarrowLiteralInstruction).wideLiteral)
+            // A yes goes on to measure the heart.
+            val yes = stockCode.targetOf(branchAt)
+            assertTrue("${apk.name}: a yes no longer measures where the press is",
+                stockCode.drop(yes).any { it.getReference<MethodReference>()?.let { m -> m.definingClass == "Landroid/graphics/Rect;" && m.name == "contains" } == true })
+            // Like's long press asks the same question, and the patch leaves that one alone.
+            val press = build.methods.single { (classDef, method) -> LikeLongPressFingerprint.takes(method, classDef) }.second
+            assertTrue("${apk.name}: Like's long press no longer asks ${gate.name}",
+                press.implementation!!.instructions.any { it.getReference<MethodReference>()?.toString() == gate.toString() })
+
+            fun kind(opcode: Opcode) = if (opcode == Opcode.GOTO_16 || opcode == Opcode.GOTO_32) Opcode.GOTO else opcode
+            val mutable = MutableMethod(hitTest)
+            val stock = mutable.implementation!!.instructions.map { kind(it.opcode) }.filter { it != Opcode.NOP }
+            mutable.letLikeHitTestLook()
+            val code = mutable.implementation!!.instructions.toList()
+            val hook = code[answerAt + 1]
+            assertEquals(Opcode.INVOKE_STATIC_RANGE, hook.opcode)
+            assertEquals(answer, (hook as RegisterRangeInstruction).startRegister)
+            assertEquals(1, hook.registerCount)
+            assertEquals("$RAIL_HOLD_EXTENSION->likeChecksPress(I)Z", (hook as ReferenceInstruction).reference.toString())
+            assertEquals(Opcode.MOVE_RESULT, code[answerAt + 2].opcode)
+            assertEquals(answer, (code[answerAt + 2] as OneRegisterInstruction).registerA)
+            assertEquals("${apk.name}: TikTok's hit test changed", stock,
+                code.filterIndexed { index, _ -> index != answerAt + 1 && index != answerAt + 2 }
+                    .map { kind(it.opcode) }.filter { it != Opcode.NOP })
+        }
+    }
+
+    @Test
+    fun `a Like assem without its one hit test stops the patch`() {
+        assertThrows(PatchException::class.java) { likeHitTest { null } }
+    }
+
     private fun List<Instruction>.address(index: Int) = take(index).sumOf { it.codeUnits }
 
     private fun List<Instruction>.targetOf(index: Int): Int {
@@ -302,6 +387,62 @@ class RailHoldAnchorsTest {
                 assertEquals("${apk.name}: a drop takes the handler and the post", 2, (drop as FiveRegisterInstruction).registerCount)
             }
             assertTrue("${apk.name}: the listener no longer runs the hold check", instructions.any { it.asksHoldCheck() })
+            assertEquals("${apk.name}: the listener posts its hold once (#780)", 1, instructions.count { it.postsLater() })
+
+            // The check's yes goes on to the post, with the extension's look at the drawn buttons between (#675).
+            fun kind(opcode: Opcode) = if (opcode == Opcode.GOTO_16 || opcode == Opcode.GOTO_32) Opcode.GOTO else opcode
+            val mutable = MutableMethod(taken.single().second)
+            val stock = mutable.implementation!!.instructions.map { kind(it.opcode) }.filter { it != Opcode.NOP }
+            mutable.checkHoldAgainstDrawnButtons()
+            val code = mutable.implementation!!.instructions.toList()
+            val hookAt = code.indexOfFirst { it.asksHoldCheck() } + 2
+            val hook = code[hookAt] as FiveRegisterInstruction
+            assertEquals("$RAIL_HOLD_EXTENSION->holdStarts(ILandroid/view/View;Landroid/view/MotionEvent;)Z",
+                (hook as ReferenceInstruction).reference.toString())
+            val answer = (code[hookAt - 1] as OneRegisterInstruction).registerA
+            val registers = mutable.implementation!!.registerCount
+            assertEquals("${apk.name}: the answer, the cell and the press", listOf(3, answer, registers - 2, registers - 1),
+                listOf(hook.registerCount, hook.registerC, hook.registerD, hook.registerE))
+            assertEquals(Opcode.MOVE_RESULT, code[hookAt + 1].opcode)
+            assertEquals(answer, (code[hookAt + 1] as OneRegisterInstruction).registerA)
+            assertEquals("${apk.name}: a no doesn't skip the post", Opcode.IF_EQZ, code[hookAt + 2].opcode)
+            assertEquals(answer, (code[hookAt + 2] as OneRegisterInstruction).registerA)
+            assertTrue("${apk.name}: a yes doesn't go on to the post", code.drop(hookAt + 3).any { it.postsLater() })
+            assertEquals("${apk.name}: TikTok's hold listener changed", stock,
+                code.filterIndexed { index, _ -> index != hookAt && index != hookAt + 1 }
+                    .map { kind(it.opcode) }.filter { it != Opcode.NOP })
+        }
+    }
+
+    @Test
+    fun `the second menu timer's listener is one method on every fixture and takes the extension's answer`() {
+        for (apk in Fixtures.apks()) {
+            val build = Build(apk)
+            val taken = build.methods.filter { (classDef, method) -> MenuTimerTouchFingerprint.takes(method, classDef) }.toList()
+            assertEquals("${apk.name}: ${taken.map { "${it.first.type}->${it.second.name}" }}", 1, taken.size)
+            val mutable = MutableMethod(taken.single().second)
+            mutable.keepMenuTimerOffHeldPress()
+            val code = mutable.implementation!!.instructions.toList()
+            val hookAt = code.indexOfFirst { it.asksHoldCheck() } + 2
+            assertEquals("$RAIL_HOLD_EXTENSION->heldForMenu(Z)Z", (code[hookAt] as ReferenceInstruction).reference.toString())
+            val answer = (code[hookAt - 1] as OneRegisterInstruction).registerA
+            assertEquals(answer, (code[hookAt + 1] as OneRegisterInstruction).registerA)
+            assertEquals("${apk.name}: the answer isn't what's branched on", Opcode.IF_NE, code[hookAt + 2].opcode)
+        }
+    }
+
+    /** Every page that opens a held video's menu shows the one class the service's builder gives back (#782). */
+    @Test
+    fun `the hold menu is one dialog class with a show of its own on every fixture`() {
+        for (apk in Fixtures.apks()) {
+            val build = Build(apk)
+            val taken = build.methods.filter { (classDef, method) -> HoldMenuServiceFingerprint.takes(method, classDef) }.toList()
+            assertEquals("${apk.name}: ${taken.map { "${it.first.type}->${it.second.name}" }}", 1, taken.size)
+            val menu = build.byType.getValue(taken.single().second.holdMenuType())
+            val show = menu.holdMenuShow()
+            assertTrue("${apk.name}: the hook needs a free register", show.implementation!!.registerCount > 1)
+            val dialogs = generateSequence(menu.superclass) { build.byType[it]?.superclass }.toList()
+            assertTrue("${apk.name}: ${menu.type} is no dialog: $dialogs", "Landroid/app/Dialog;" in dialogs)
         }
     }
 
@@ -426,6 +567,10 @@ class RailHoldAnchorsTest {
         assertTrue("TikTok's hold-first test still reads as it came",
             source.contains("hookAppAbBooleanBoundary(RAIL_HOLD_EXTENSION, \"buttonsBeforeHold\")"))
         assertTrue("Share's long presses are not wrapped", source.contains("ShareViewCreatedFingerprint.method.routeLongClicks(\"setShareLongClick\")"))
+        assertTrue("Like's hit test still turns a press down unlooked on accounts without the held repost",
+            source.contains(".letLikeHitTestLook()"))
+        assertTrue("a hold still starts on a button drawn away from where TikTok looks for it",
+            source.contains("HoldTouchFingerprint.method.checkHoldAgainstDrawnButtons()"))
     }
 
     /** One fixture's classes by type; methods are walked on each ask, never held (the dex has millions). */

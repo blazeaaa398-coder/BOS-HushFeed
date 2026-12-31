@@ -19,10 +19,10 @@ import org.junit.Test
 class NativeCoordinateLongPressHookTest {
     @Test
     fun bothNativeCoordinateCallbacksUseXAndKeepTheirOriginalEventBranches() {
-        for (owner in listOf("LX/0Tdy;", "LX/0WL4;")) {
+        for (owner in listOf("LX/0pjt;", "LX/0WX5;")) {
             val method = callback(owner)
             val original = method.implementation!!.instructions.toList()
-            assertEquals(if (owner == "LX/0Tdy;") 24 else 19, original.size)
+            assertEquals(if (owner == "LX/0pjt;") 24 else 19, original.size)
             val targets = original.mapIndexedNotNull { index, instruction ->
                 if (instruction !is OffsetInstruction) null else {
                     val address = original.take(index).sumOf { it.codeUnits } + instruction.codeOffset
@@ -56,7 +56,20 @@ class NativeCoordinateLongPressHookTest {
             assertEquals(Opcode.RETURN_VOID, instructions[3].opcode)
             assertEquals(instructions.take(4).sumOf { it.codeUnits },
                 instructions.take(2).sumOf { it.codeUnits } + (instructions[2] as OffsetInstruction).codeOffset)
-            original.forEachIndexed { index, instruction -> assertSame(instruction, instructions[index + 4]) }
+            // #732: the clean-mode question goes to the extension with the same page params, so
+            // Following's stories row no longer ends the press before TikTok posts its menu.
+            val clean = instructions[1 + 4]
+            assertEquals(Opcode.INVOKE_STATIC, clean.opcode)
+            assertEquals(listOf(1, 0), (clean as FiveRegisterInstruction).let { listOf(it.registerCount, it.registerC) })
+            val asked = (clean as ReferenceInstruction).reference as MethodReference
+            assertEquals("Lapp/morphe/extension/tiktok/interaction/GestureActions;", asked.definingClass)
+            assertEquals("holdCleanMode", asked.name)
+            assertEquals(listOf("Ljava/lang/Object;"), asked.parameterTypes.map(CharSequence::toString))
+            assertEquals("Z", asked.returnType)
+            assertEquals(original[1].codeUnits, clean.codeUnits)
+            original.forEachIndexed { index, instruction ->
+                if (index != 1) assertSame(instruction, instructions[index + 4])
+            }
             targets.forEach { (from, to) ->
                 assertEquals(instructions.take(to + 4).sumOf { it.codeUnits },
                     instructions.take(from + 4).sumOf { it.codeUnits } +
@@ -64,7 +77,7 @@ class NativeCoordinateLongPressHookTest {
             }
             val event = instructions.first { instruction ->
                 val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-                ref?.definingClass == "LX/0acV;" && ref.name == "<init>"
+                ref?.definingClass == "LX/0iPj;" && ref.name == "<init>"
             } as FiveRegisterInstruction
             assertEquals(listOf(2, 4, 1, 5, 0),
                 listOf(event.registerC, event.registerD, event.registerE, event.registerF, event.registerG))
@@ -76,13 +89,13 @@ class NativeCoordinateLongPressHookTest {
         AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, null, null,
         ImmutableMethodImplementation(6, emptyList(), null, null),
     )).apply {
-        val identity = if (owner == "LX/0Tdy;") """
+        val identity = if (owner == "LX/0pjt;") """
             iget-object v0, p0, $owner->LIZIZ:Landroid/content/Context;
             if-eqz v0, :no_context
             invoke-virtual { v0 }, Ljava/lang/Object;->hashCode()I
             move-result v0
         """ else "iget v0, p0, $owner->LIZIZ:I"
-        val nullContext = if (owner == "LX/0Tdy;") """
+        val nullContext = if (owner == "LX/0pjt;") """
             :no_context
             const/4 v0, 0x0
             goto :event
@@ -99,16 +112,16 @@ class NativeCoordinateLongPressHookTest {
             if-nez v0, :event_type
             const-string v0, ""
             :event_type
-            invoke-static { v0 }, LX/07ih;->LIZ(Ljava/lang/String;)Z
+            invoke-static { v0 }, LX/07eK;->LIZ(Ljava/lang/String;)Z
             move-result v0
             if-eqz v0, :done
-            new-instance v2, LX/0acV;
+            new-instance v2, LX/0iPj;
             iget-object v0, p0, $owner->LIZ:Lcom/ss/android/ugc/aweme/feed/model/BaseFeedPageParams;
             iget v1, v0, Lcom/ss/android/ugc/aweme/feed/model/BaseFeedPageParams;->awemeFromPage:I
             $identity
             :event
-            invoke-direct { v2, p1, v1, p2, v0 }, LX/0acV;-><init>(FIFI)V
-            invoke-static { v2 }, LX/09TS;->LIZ(Lcom/ss/android/ugc/governance/eventbus/IEvent;)Lcom/ss/android/ugc/governance/eventbus/IEvent;
+            invoke-direct { v2, p1, v1, p2, v0 }, LX/0iPj;-><init>(FIFI)V
+            invoke-static { v2 }, LX/0A5o;->LIZ(Lcom/ss/android/ugc/governance/eventbus/IEvent;)Lcom/ss/android/ugc/governance/eventbus/IEvent;
             :done
             return-void
             $nullContext

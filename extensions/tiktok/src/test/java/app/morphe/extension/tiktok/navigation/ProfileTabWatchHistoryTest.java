@@ -49,6 +49,7 @@ public class ProfileTabWatchHistoryTest {
     private final AtomicInteger taps = new AtomicInteger();
 
     @Before public void setUp() {
+        Utils.setContext(RuntimeEnvironment.getApplication());
         HomeTabSettingsShortcut.resetForTests();
         ReflectionHelpers.setStaticField(SettingsStatus.class, "feedNavigationEnabled", true);
         owner = Robolectric.buildActivity(Activity.class).setup().visible();
@@ -63,13 +64,13 @@ public class ProfileTabWatchHistoryTest {
         bar.addView(profile, new FrameLayout.LayoutParams(216, 138));
         content.addView(bar, new FrameLayout.LayoutParams(-1, 138, Gravity.BOTTOM));
         activity.setContentView(content);
-        FeedVisibility.resolveForTests(activity.getPackageName(), "48.3.3:q7c", PROFILE_ID);
+        FeedVisibility.resolveForTests(activity.getPackageName(), "48.4.2:qn1", PROFILE_ID);
     }
 
     @After public void tearDown() {
         PausedProcess.set(false);
         HomeTabSettingsShortcut.resetForTests();
-        FeedVisibility.resolveForTests(activity.getPackageName(), "48.3.3:q7c", 0);
+        FeedVisibility.resolveForTests(activity.getPackageName(), "48.4.2:qn1", 0);
         ReflectionHelpers.setStaticField(SettingsStatus.class, "feedNavigationEnabled", false);
         Settings.PROFILE_TAB_OPENS_WATCH_HISTORY.resetToDefault();
         Settings.PROFILE_TAB_SWITCHES_ACCOUNTS.resetToDefault();

@@ -15,12 +15,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 
+import androidx.annotation.Nullable;
 
 import app.morphe.extension.shared.diagnostics.HookStatus;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceIdCache;
 import app.morphe.extension.tiktok.cleardisplay.RememberClearDisplayPatch;
 import app.morphe.extension.tiktok.feed.CollapsibleBar;
+import app.morphe.extension.tiktok.feed.SeeThroughBottomBar;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -46,16 +48,16 @@ import java.util.WeakHashMap;
  * {@link View#isShown} does not check: it reads visibility flags up the tree and nothing else.
  */
 public final class FeedVisibility {
-    private static final String[] HOME_TAB_RESOURCE_NAMES = {"48.3.3:q7a"};
-    private static final String[] INBOX_TAB_RESOURCE_NAMES = {"48.3.3:q7b"};
-    private static final String[] PROFILE_TAB_RESOURCE_NAMES = {"48.3.3:q7c"};
+    private static final String[] HOME_TAB_RESOURCE_NAMES = {"48.4.2:qmz"};
+    private static final String[] INBOX_TAB_RESOURCE_NAMES = {"48.4.2:qn0"};
+    private static final String[] PROFILE_TAB_RESOURCE_NAMES = {"48.4.2:qn1"};
     /**
      * The bottom Friends tab, the id FriendsTabProtocol loads on every declared build (one before
      * Home's). A build with no such view answers null and the tab is simply not covered.
      */
-    private static final String[] FRIENDS_TAB_RESOURCE_NAMES = {"48.3.3:q7_"};
-    private static final String[] COMMENT_SHEET_RESOURCE_NAMES = {"48.3.3:rf9"};
-    private static final String[] COMMENT_TITLE_RESOURCE_NAMES = {"48.3.3:y9_"};
+    private static final String[] FRIENDS_TAB_RESOURCE_NAMES = {"48.4.2:qmy"};
+    private static final String[] COMMENT_SHEET_RESOURCE_NAMES = {"48.4.2:rvm"};
+    private static final String[] COMMENT_TITLE_RESOURCE_NAMES = {"48.4.2:yl4"};
     // Built once: the sheet check runs on every layout pass of the feed's window.
     private static final String COMMENT_SHEET_DIAGNOSTIC_NAME =
             "sheet (" + joinResourceNames(COMMENT_SHEET_RESOURCE_NAMES) + ")";
@@ -162,7 +164,8 @@ public final class FeedVisibility {
         return null;
     }
 
-    static boolean isDetailVisible() {
+    /** Whether an opened video's page is on screen, in the detail pager or over the main feed. */
+    public static boolean isDetailVisible() {
         for (PageState state : DETAIL_PAGES.values()) {
             View view = state.view.get();
             if (state.resumed && state.visible && view != null && view.isShown()) return true;
@@ -382,7 +385,8 @@ public final class FeedVisibility {
             // Laid out, not sized: a group collapsed to nothing has laid out and does hide its
             // children, which is one of the ways TikTok puts a bar away without GONE, so a size
             // test would have called that the feed as well.
-            boolean clips = !(group instanceof ViewGroup) || ((ViewGroup) group).getClipChildren();
+            boolean clips = !(group instanceof ViewGroup)
+                    || SeeThroughBottomBar.clipsWithoutPill((ViewGroup) group);
             if (clips && group.isLaidOut()
                     && !rect.intersect(0, 0, group.getWidth(), group.getHeight())) {
                 return true;
@@ -415,6 +419,12 @@ public final class FeedVisibility {
                 reference -> commentTitleReference = reference, "comments sheet",
                 COMMENT_TITLE_DIAGNOSTIC_NAME);
         return sheet != null && title != null && sheet.isShown() && !isScrolledAway(sheet);
+    }
+
+    /** The comment sheet while it's open, or null. */
+    @Nullable
+    public static View openCommentSheet(Activity activity) {
+        return isCommentSheetVisible(activity) ? commentSheetReference.get() : null;
     }
 
     /**

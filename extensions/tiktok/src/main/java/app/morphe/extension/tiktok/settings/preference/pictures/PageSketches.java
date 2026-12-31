@@ -62,6 +62,10 @@ final class PageSketches {
     /** The video's shapes showing through the sheet, sharp or blurred. */
     static final int SHARP = 1 << 14;
     static final int BLURRED = 1 << 15;
+    /** An @name at the start of every other comment. */
+    static final int MENTION = 1 << 16;
+    /** The full sort menu with one of its options left out. */
+    static final int ONE_FEWER = 1 << 17;
 
     /** The comment sheet over a video, with [shown] parts and [changed] ones in the accent. */
     static void comments(Phone p, int shown, int changed) {
@@ -110,7 +114,12 @@ final class PageSketches {
             } else {
                 p.text(16, row - 4, 16, name);
             }
-            p.text(16, row, 46, p.line);
+            if ((shown & MENTION) != 0 && index % 2 == 0) {
+                p.text(16, row, 12, color(p, changed, MENTION, p.line));
+                p.text(30, row, 32, p.line);
+            } else {
+                p.text(16, row, 46, p.line);
+            }
             boolean first = index == 1 && (shown & FIRST) != 0;
             if (first) p.rect(16, row + 2.4f, 38, row + 6.4f, 1.2f, color(p, changed, FIRST, p.block));
             p.text(16, row + (first ? 9 : 4), 8, p.block);
@@ -122,11 +131,14 @@ final class PageSketches {
             p.circle(WIDTH / 2f, top + 52, 8, color(p, changed, EGG, p.line));
         }
         if ((shown & (SORT | SHORT_SORT)) != 0) {
-            int rows = (shown & SORT) != 0 ? 4 : 2;
+            int rows = (shown & SORT) == 0 ? 2 : (shown & ONE_FEWER) != 0 ? 3 : 4;
             p.rect(40, top + 12, 80, top + 14 + rows * 9, 3, p.screen);
             p.outline(40, top + 12, 80, top + 14 + rows * 9, 3, 0.6f, p.line);
             for (int at = 0; at < rows; at++) {
-                p.text(45, top + 17.5f + at * 9, 22, at >= 2 ? color(p, changed, SORT, p.line) : p.line);
+                int tone = at >= 2 ? color(p, changed, SORT, p.line) : p.line;
+                // The row that goes: in the accent while it's still there.
+                if (at == rows - 1 && (shown & ONE_FEWER) == 0) tone = color(p, changed, ONE_FEWER, tone);
+                p.text(45, top + 17.5f + at * 9, 22, tone);
             }
         }
         // The comment box, and the keyboard under it while typing.
@@ -171,6 +183,10 @@ final class PageSketches {
         comments(p, on ? SORT : SHORT_SORT, SORT);
     }
 
+    static void commentSortOneFewer(Phone p, boolean on) {
+        comments(p, on ? SORT | ONE_FEWER : SORT, ONE_FEWER);
+    }
+
     static void commentSheetBlur(Phone p, boolean on) {
         comments(p, on ? BLURRED : SHARP, 0);
     }
@@ -205,6 +221,10 @@ final class PageSketches {
 
     static void hideFirstCommentLabel(Phone p, boolean on) {
         comments(p, on ? 0 : FIRST, FIRST);
+    }
+
+    static void plainMentions(Phone p, boolean on) {
+        comments(p, MENTION, on ? 0 : MENTION);
     }
 
     static void voiceComments(Phone p, boolean on) {
@@ -570,6 +590,27 @@ final class PageSketches {
 
     static void hidePhotoPlus(Phone p, boolean on) {
         profile(p, on ? 0 : PHOTO_PLUS, PHOTO_PLUS);
+    }
+
+    /** Edit profile under TikTok's Change photo sheet: Take photo, Upload photo, View photo, then Use default photo. */
+    static void defaultPhotoRow(Phone p, boolean on) {
+        p.statusBar(p.line);
+        p.titleBar(STATUS + 6);
+        p.circle(WIDTH / 2f, STATUS + 28, 11, p.block);
+        p.text(WIDTH / 2f - 10, STATUS + 45, 20, p.line);
+        for (int field = 0; field < 4; field++) p.text(6, STATUS + 58 + field * 11, 30, p.line);
+        p.dim(0, HEIGHT);
+        int rows = on ? 4 : 3;
+        float top = HEIGHT - NAVIGATION - 8 - rows * 12;
+        p.sheet(top, HEIGHT, 6, p.bar);
+        p.handle(top + 3, p.block);
+        float row = top + 8;
+        for (int at = 0; at < rows; at++, row += 12) {
+            int color = at == 3 ? p.accent : p.line;
+            p.circle(10, row + 5, 2.6f, color);
+            p.text(17, row + 5, at == 3 ? 30 : 22 + at * 4, color);
+        }
+        p.navigationBar();
     }
 
     static void turnOnThoughts(Phone p, boolean on) {

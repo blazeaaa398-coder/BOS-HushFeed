@@ -163,6 +163,7 @@ public class GlassSheetsTest {
     @Test public void pillCornersSetTheSheetsRadius() {
         assertEquals(24f, GlassSheets.radiusPx("standard", 2f), 0.001f);
         assertEquals(40f, GlassSheets.radiusPx("rounder", 2f), 0.001f);
+        assertEquals(32f, GlassSheets.radiusPx("25", 2f), 0.001f);
         assertEquals(56f, GlassSheets.radiusPx("round", 2f), 0.001f);
     }
 
@@ -607,6 +608,60 @@ public class GlassSheetsTest {
         assertEquals(backdrop.calls.toString(), "behind 0", backdrop.calls.get(backdrop.calls.size() - 1));
     }
 
+    @Test public void shareSheetOpacityAndBlurReachOnlyTheSheetShareLaidItsRowsIn() {
+        SettingsStatus.videoOverlaysEnabled = true;
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        assertEquals("the blur sizes below are for density 1", 1f,
+                activity.getResources().getDisplayMetrics().density, 0f);
+        FrameLayout surface = new FrameLayout(activity);
+        GradientDrawable theirs = new GradientDrawable();
+        theirs.setColor(Color.rgb(18, 18, 18));
+        surface.setBackground(theirs);
+        View rows = new View(activity);
+        surface.addView(rows, new FrameLayout.LayoutParams(100, 50));
+        Dialog share = sheetDialog(activity, surface);
+        View other = new View(activity);
+        GradientDrawable otherFill = new GradientDrawable();
+        otherFill.setColor(Color.rgb(18, 18, 18));
+        other.setBackground(otherFill);
+        Dialog menu = sheetDialog(activity, other);
+        View decor = share.getWindow().getDecorView();
+        try {
+            Settings.SHARE_SHEET_OPACITY.save(60);
+            GlassSheets.tuxSheetShown(share);
+            GlassSheets.tuxSheetShown(menu);
+            settle(decor);
+            assertSame("a TUX sheet is no share sheet until Share lays its rows out in it", theirs, surface.getBackground());
+
+            GlassSheets.shareSheetLaidOut(rows);
+            settle(decor);
+            settle(menu.getWindow().getDecorView());
+            assertEquals("60 percent of the fill shows", 153, surface.getBackground().getAlpha());
+            assertSame("another TUX sheet keeps TikTok's look", otherFill, other.getBackground());
+            assertTrue("no blur asked for at 0: " + backdrop.calls, backdrop.calls.isEmpty());
+
+            // From 3 dp just above 0 to 40 dp at 100, the scale Comment sheet blur uses.
+            Settings.SHARE_SHEET_BLUR.save(50);
+            decor.requestLayout();
+            settle(decor);
+            assertEquals(backdrop.calls.toString(), "behind 22", backdrop.calls.get(backdrop.calls.size() - 1));
+            Settings.SHARE_SHEET_BLUR.save(100);
+            decor.requestLayout();
+            settle(decor);
+            assertEquals(backdrop.calls.toString(), "behind 40", backdrop.calls.get(backdrop.calls.size() - 1));
+
+            Settings.SHARE_SHEET_OPACITY.save(100);
+            Settings.SHARE_SHEET_BLUR.save(0);
+            decor.requestLayout();
+            settle(decor);
+            assertSame(theirs, surface.getBackground());
+            assertEquals(backdrop.calls.toString(), "behind 0", backdrop.calls.get(backdrop.calls.size() - 1));
+        } finally {
+            Settings.SHARE_SHEET_OPACITY.resetToDefault();
+            Settings.SHARE_SHEET_BLUR.resetToDefault();
+        }
+    }
+
     /** An activity whose content view the fake backdrop names "content". */
     private static ActivityController<Activity> taggedActivity() {
         ActivityController<Activity> owner = Robolectric.buildActivity(Activity.class).setup();
@@ -662,6 +717,67 @@ public class GlassSheetsTest {
         idle();
         assertEquals(backdrop.calls.toString(), "view content off", backdrop.calls.get(backdrop.calls.size() - 1));
         assertEquals(4, backdrop.calls.size());
+    }
+
+    /** The blurred copy of the screen Share got over {@code activity}, or null for none. */
+    private static GlassSheets.ScreenCopy screenCopy(Activity activity) {
+        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+        for (int i = 0; i < decor.getChildCount(); i++) {
+            if (decor.getChildAt(i) instanceof GlassSheets.ScreenCopy) return (GlassSheets.ScreenCopy) decor.getChildAt(i);
+        }
+        return null;
+    }
+
+    @Test public void withNoCrossWindowBlurShareSheetBlurCopiesTheScreenUnderShareWithTheGlassOff() {
+        // The S22 can't blur across windows, and Share sheet blur 60 and 100 left the video behind
+        // Share as sharp as at 0 (#784): the blur under the sheet waited for the glass switch, and
+        // a blur of the activity's views never reaches the video's own surface anyway.
+        SettingsStatus.videoOverlaysEnabled = true;
+        backdrop.available = false;
+        Activity activity = taggedActivity().get();
+        FrameLayout surface = new FrameLayout(activity);
+        GradientDrawable theirs = new GradientDrawable();
+        theirs.setColor(Color.rgb(18, 18, 18));
+        surface.setBackground(theirs);
+        View rows = new View(activity);
+        surface.addView(rows, new FrameLayout.LayoutParams(100, 50));
+        Dialog share = sheetDialog(activity, surface);
+        View decor = share.getWindow().getDecorView();
+        try {
+            assertFalse(Settings.GLASS_SHEETS.get());
+            Settings.SHARE_SHEET_OPACITY.save(60);
+            GlassSheets.tuxSheetShown(share);
+            GlassSheets.shareSheetLaidOut(rows);
+            settle(decor);
+            assertEquals("see-through at 60", 153, surface.getBackground().getAlpha());
+            assertNull("Share sheet blur 0 puts nothing under Share", screenCopy(activity));
+
+            Settings.SHARE_SHEET_BLUR.save(60);
+            decor.requestLayout();
+            settle(decor);
+            GlassSheets.ScreenCopy copy = screenCopy(activity);
+            assertNotNull("blur 60 puts a blurred copy of the screen under Share: " + backdrop.calls, copy);
+            assertEquals("the copy is the last thing in the activity's window", copy,
+                    ((ViewGroup) activity.getWindow().getDecorView()).getChildAt(
+                            ((ViewGroup) activity.getWindow().getDecorView()).getChildCount() - 1));
+            assertEquals("Share sheet blur's own size, 3 dp plus 60% of the way to 40", 25f, copy.blur.screenBlurDp(), 0.01f);
+            assertTrue("it runs with the glass off and the window unfocused", copy.blur.on());
+            assertFalse("no blur of the views alone: " + backdrop.calls, backdrop.calls.contains("view content on"));
+            assertTrue(bound().toString(), bound().contains("tux sheet screen copy under it"));
+
+            Settings.SHARE_SHEET_BLUR.save(100);
+            decor.requestLayout();
+            settle(decor);
+            assertSame("one copy, its blur grown", copy, screenCopy(activity));
+            assertEquals(40f, copy.blur.screenBlurDp(), 0.01f);
+
+            share.dismiss();
+            idle();
+            assertNull("the copy goes with Share", screenCopy(activity));
+        } finally {
+            Settings.SHARE_SHEET_OPACITY.resetToDefault();
+            Settings.SHARE_SHEET_BLUR.resetToDefault();
+        }
     }
 
     @Test public void theBlurUnderASheetComesOffWhenItHidesThePagePausesOrTheSwitchGoesOff() {
@@ -764,6 +880,54 @@ public class GlassSheetsTest {
         idle();
         assertEquals(List.of("view content on", "view content off", "view content on", "view content off"),
                 backdrop.calls);
+    }
+
+    /**
+     * #809: the window's own dim stayed on top of the blur, and the whole screen went dark behind
+     * the profile menu and a settings help sheet. Over a blur a window dims only a little, and its
+     * own dim comes back with the blur gone.
+     */
+    @Test public void aWindowOverABlurredScreenDimsItOnlyALittle() {
+        Settings.GLASS_SHEETS.save(true);
+        backdrop.available = false;
+        Activity activity = taggedActivity().get();
+        Dialog help = new Dialog(activity);
+        help.setContentView(new View(activity));
+        help.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        help.getWindow().setDimAmount(0.6f);
+        help.show();
+        idle();
+
+        GlassSheets.ownDialog(help.getWindow(), Color.rgb(30, 30, 46));
+        assertEquals("view content on", backdrop.calls.get(0));
+        assertEquals(GlassSheets.DIM_OVER_BLUR, help.getWindow().getAttributes().dimAmount, 0.001f);
+        help.dismiss();
+        idle();
+        assertEquals("the help sheet's own dim is back", 0.6f, help.getWindow().getAttributes().dimAmount, 0.001f);
+
+        backdrop.available = true;
+        View surface = new View(activity);
+        surface.setBackground(new ColorDrawable(Color.rgb(18, 18, 18)));
+        Dialog menu = new Dialog(activity);
+        menu.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        menu.getWindow().setDimAmount(0.5f);
+        FrameLayout content = new FrameLayout(activity);
+        content.addView(surface, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200, Gravity.BOTTOM));
+        menu.setContentView(content);
+        menu.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        menu.show();
+        idle();
+        GlassSheets.tuxSheetShown(menu);
+        settle(menu.getWindow().getDecorView());
+        assertTrue(backdrop.calls.toString(), backdrop.calls.contains("behind 24"));
+        assertEquals(GlassSheets.DIM_OVER_BLUR, menu.getWindow().getAttributes().dimAmount, 0.001f);
+
+        Settings.GLASS_SHEETS.save(false);
+        menu.getWindow().getDecorView().requestLayout();
+        settle(menu.getWindow().getDecorView());
+        assertEquals("the sheet's own dim is back", 0.5f, menu.getWindow().getAttributes().dimAmount, 0.001f);
+        menu.dismiss();
+        idle();
     }
 
     @Test public void withNothingUnderItToBlurADialogGetsANearlySolidTint() {

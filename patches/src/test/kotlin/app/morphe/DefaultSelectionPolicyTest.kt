@@ -29,12 +29,14 @@ class DefaultSelectionPolicyTest {
         "Look like the store app" to "answers TikTok's signature and installer checks as the store app",
         "Network request report" to "a research tool that counts every API request, with no switch",
         "Region spoof" to "rewrites every locale and timezone read, sign-in included, and its store region switch is experimental",
+        "Remove chosen permissions" to "takes permissions out of the manifest while patching, with no switch, and needs a list typed in",
         "Remove LIVE extras" to "takes files out of the APK while patching",
         "Remove content credential and card scanner assets" to "takes files out of the APK while patching",
         "Remove creation tools" to "takes files out of the APK while patching",
         "Remove unused language packs" to "takes files out of the APK while patching",
         "Remove voice tools" to "takes files out of the APK while patching",
         "Skip first-launch setup" to "only helps with its switch on, since setup runs before settings can be reached",
+        "Skip sponsor reads" to "skips parts of videos by itself from what the captions say, so it's for people who choose it",
         "Trust user certificates" to "lets any user-installed certificate read TikTok's traffic, with no switch",
     )
 

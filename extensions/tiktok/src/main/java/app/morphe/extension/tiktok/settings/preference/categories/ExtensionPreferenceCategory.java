@@ -27,6 +27,8 @@ import app.morphe.extension.tiktok.settings.preference.CustomBadgePreference;
 import app.morphe.extension.tiktok.settings.preference.FollowHistoryPreference;
 import app.morphe.extension.tiktok.settings.preference.FollowListExportPreference;
 import app.morphe.extension.tiktok.settings.preference.FollowerSearchPreference;
+import app.morphe.extension.tiktok.settings.preference.DefaultProfilePhotoPreference;
+import app.morphe.extension.tiktok.settings.preference.MyProfilePhotoPreference;
 import app.morphe.extension.tiktok.settings.preference.NumberInputPreference;
 import app.morphe.extension.tiktok.settings.preference.OwnVideoStatsPreference;
 import app.morphe.extension.tiktok.settings.preference.ImportedFontPreference;
@@ -469,9 +471,18 @@ public class ExtensionPreferenceCategory extends ConditionalPreferenceCategory {
             addPreference(new TogglePreference(context, "Hide my profile photo on this phone",
                     "Show a placeholder for your picture here. Other people still see your photo.",
                     Settings.HIDE_MY_PROFILE_PHOTO));
+            addPreference(new MyProfilePhotoPreference(context, false));
+            addPreference(new MyProfilePhotoPreference(context, true));
             addPreference(new TogglePreference(context, "Hide the + on my profile photo",
                     "Take the small blue plus button off your picture on your own profile.",
                     Settings.HIDE_PROFILE_PHOTO_PLUS));
+            if (SettingsStatus.defaultPhotoRowEnabled) {
+                addPreference(new TogglePreference(context, "Default photo in Change photo",
+                        "Add Use default photo to Change photo in Edit profile. It uploads TikTok's "
+                                + "plain gray picture as your photo, the same way Upload photo does.",
+                        Settings.DEFAULT_PROFILE_PHOTO_ROW));
+            }
+            addPreference(new DefaultProfilePhotoPreference(context));
             addPreference(new TogglePreference(
                     context,
                     "Show follow status",

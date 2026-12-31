@@ -5,6 +5,7 @@
 package app.morphe.extension.tiktok.settings.preference.categories;
 
 import android.content.Context;
+import android.view.View;
 import android.preference.PreferenceScreen;
 
 import java.util.ArrayList;
@@ -18,11 +19,13 @@ import app.morphe.extension.tiktok.feed.BurnInGuard;
 import app.morphe.extension.tiktok.feed.AuthorRegion;
 import app.morphe.extension.tiktok.feed.FeedTextSize;
 import app.morphe.extension.tiktok.feed.GridSort;
+import app.morphe.extension.tiktok.feed.VideoOverlayHider;
 import app.morphe.extension.tiktok.interaction.GestureActions;
 import app.morphe.extension.tiktok.interaction.TapConfirmation;
 import app.morphe.extension.tiktok.settings.L10n;
 import app.morphe.extension.tiktok.settings.Settings;
 import app.morphe.extension.tiktok.settings.SettingsStatus;
+import app.morphe.extension.tiktok.settings.preference.BottomBarEditorPreference;
 import app.morphe.extension.tiktok.settings.preference.ChoicePreference;
 import app.morphe.extension.tiktok.settings.preference.CountHistoryExportPreference;
 import app.morphe.extension.tiktok.settings.preference.InputTextPreference;
@@ -118,7 +121,7 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Avatar and follow button"), Settings.HIDE_RAIL_FOLLOW));
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Like"), Settings.HIDE_RAIL_LIKE));
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Comments"), Settings.HIDE_RAIL_COMMENTS));
-        hides.add(new SwitchListPreference.Item(L10n.t(context, "Save"), Settings.HIDE_RAIL_FAVOURITE));
+        hides.add(new SwitchListPreference.Item(L10n.t(context, "Favorites"), Settings.HIDE_RAIL_FAVOURITE));
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Share"), Settings.HIDE_RAIL_SHARE));
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Music disc"), Settings.HIDE_RAIL_MUSIC));
         hides.add(new SwitchListPreference.Item(L10n.t(context, "Counts under the buttons"), Settings.HIDE_RAIL_COUNTS));
@@ -152,20 +155,52 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
                     "Hide the whole column on the right, from the avatar down to the music disc.",
                     Settings.HIDE_FEED_ACTION_BAR
             ));
-            addPreference(new TogglePreference(context, "Move video buttons to the bottom",
-                    "Put Like, Comments, Save and Share below the caption on the main feed.",
-                    Settings.BOTTOM_VIDEO_ACTIONS));
-            // Two choices, not four. The right column has no room between its slots, so a
-            // glyph grown by more than a quarter lands on the count under it or the button
-            // above it (S22, 2026-09-17); 1.5x and 2x were offered before that was measured.
+            // In a right-to-left language TikTok's own place, the value first in line, is the left.
+            boolean mirrored = context.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            String own = mirrored ? "Left of the video" : "Right of the video";
+            String other = mirrored ? "Right of the video" : "Left of the video";
+            addPreference(new ChoicePreference(context, "Move video buttons", Settings.VIDEO_BUTTONS_PLACE,
+                    new String[]{own, other, "Below the video", "Hidden"},
+                    new String[]{VideoOverlayHider.VIDEO_BUTTONS_RIGHT, VideoOverlayHider.VIDEO_BUTTONS_LEFT,
+                            VideoOverlayHider.VIDEO_BUTTONS_BELOW, VideoOverlayHider.VIDEO_BUTTONS_HIDDEN})
+                    .withNote("Where the video buttons sit on the main feed."));
+            // Nothing past 1.25x. The right column has no room between its slots, so a glyph
+            // grown by more than a quarter lands on the count under it or the button above it
+            // (S22, 2026-09-17); 1.5x and 2x were offered before that was measured. Smaller ones
+            // only leave room (#818). The slider steps through every size between them (#784);
+            // the four named ones keep their names, the rest are numbers in the shown language.
+            String[] sizes = {"0.75", "0.8", "0.85", "0.9", "0.95", "1", "1.05", "1.1", "1.15", "1.2", "1.25"};
+            String[] sizeLabels = new String[sizes.length];
+            java.text.NumberFormat decimal = java.text.NumberFormat.getNumberInstance(
+                    app.morphe.extension.tiktok.settings.L10n.shownLocale(context));
+            decimal.setMinimumFractionDigits(2);
+            for (int i = 0; i < sizes.length; i++) {
+                switch (sizes[i]) {
+                    case "0.75" -> sizeLabels[i] = "Smaller (0.75x)";
+                    case "0.85" -> sizeLabels[i] = "Small (0.85x)";
+                    case "1" -> sizeLabels[i] = "Normal";
+                    case "1.25" -> sizeLabels[i] = "Larger (1.25x)";
+                    default -> sizeLabels[i] = decimal.format(Double.parseDouble(sizes[i])) + "x";
+                }
+            }
             addPreference(new ChoicePreference(context, "Feed button size", Settings.TOUCH_TARGET_SCALE,
-                    new String[]{"Normal", "Larger (1.25x)"},
-                    new String[]{"1", "1.25"}));
+                    sizeLabels, sizes).withSlider());
+            String[] shifts = {"-48", "-40", "-32", "-24", "-16", "-8", "0", "8"};
+            String[] shiftLabels = new String[shifts.length];
+            for (int i = 0; i < shifts.length; i++) {
+                int dp = Integer.parseInt(shifts[i]);
+                shiftLabels[i] = dp == 0 ? L10n.t(context, "Where TikTok puts them")
+                        : L10n.f(context, dp < 0 ? "%1$s dp to the left" : "%1$s dp to the right",
+                                java.text.NumberFormat.getIntegerInstance(L10n.shownLocale(context)).format(Math.abs(dp)));
+            }
+            addPreference(new ChoicePreference(context, "Right column position", Settings.FEED_BUTTON_SHIFT,
+                    shiftLabels, shifts).withSlider()
+                    .withNote("Moves the buttons on the right of a video sideways, with their counts."));
             addPreference(new ChoicePreference(context, "Right column colors", Settings.FEED_BUTTON_COLOR,
                     new String[]{"Native", "Black icons", "Black icons and counts"},
                     new String[]{"default", "black", "black_counts"}));
             addPreference(new TogglePreference(context, "Outlined video buttons",
-                    "Draw Like, Comments, Save and Share as outlines. A video you've liked or saved "
+                    "Draw Like, Comments, Favorites and Share as outlines. A video you've liked or saved "
                             + "fills its button in with the usual color. Works with Right column colors.",
                     Settings.OUTLINE_FEED_BUTTONS));
         }
@@ -195,8 +230,8 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
         if (SettingsStatus.hideFeedSaveButtonEnabled) {
             addPreference(new TogglePreference(
                     context,
-                    "Hide the save button on the feed",
-                    "Hide the save button in the right column. Ticking Save in the list above hides it too.",
+                    "Hide the Favorites button on the feed",
+                    "Hide the Favorites button in the right column. Ticking Favorites in the list above hides it too.",
                     Settings.HIDE_FEED_SAVE_BUTTON
             ));
         }
@@ -206,6 +241,13 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
                     "Show exact counts",
                     "Show counts as full numbers, like 1,234,567 instead of 1.2M.",
                     Settings.SHOW_EXACT_COUNTS
+            ));
+            // #732: the other way, for the counts TikTok writes whole.
+            addPreference(new TogglePreference(
+                    context,
+                    "Short counts from 1K",
+                    "Show counts from 1,000 to 9,999 short, like 4.3K instead of 4345, the way TikTok writes bigger ones. Show exact counts wins when both are on.",
+                    Settings.SHORT_COUNTS
             ));
         }
         if (SettingsStatus.avatarRingsEnabled) {
@@ -948,7 +990,7 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
                 addPreference(new TogglePreference(
                         context,
                         "Hide Promote offers on your videos",
-                        "Hide the Promote banner and button on videos you posted, the Promote prompt TikTok shows right after you post, and Increase views in their share sheet.",
+                        "Hide the Promote banner, bubble and button on videos you posted, the Promote prompt TikTok shows right after you post, and Increase views in their share sheet.",
                         Settings.HIDE_PROMOTE_OFFERS
                 ));
                 addPreference(new TogglePreference(
@@ -1235,130 +1277,22 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
                     "While the controls are invisible on the main feed, the creator's name, the caption and the music line stay in sight.",
                     Settings.INVISIBLE_CONTROLS_KEEP_CAPTION
             ));
-            addPreference(new TogglePreference(
-                    context,
-                    "See-through bottom bar",
-                    "Let the video reach the bottom of the screen on the main feed and show the tabs over it with no bar behind them.",
-                    Settings.SEE_THROUGH_BOTTOM_BAR
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Stop the blink under the bar",
-                    "If the feed's video blinks as you swipe with See-through bottom bar on, this draws it inside TikTok instead of on a layer of its own. It can use a little more battery. Needs See-through bottom bar.",
-                    Settings.SEE_THROUGH_VIDEO_IN_WINDOW
-            ));
+            // The Feed tabs page has it beside the buttons, on a build with that page's patch.
+            if (!FeedNavigationPreferenceCategory.isAvailable()) addPreference(new BottomBarEditorPreference(context));
             addPreference(new TogglePreference(
                     context,
                     "See-through search bar",
                     "Take the dark band off the search bar and the other links below videos, so the video shows behind the words. You can still tap them.",
                     Settings.SEE_THROUGH_SEARCH_BAR
             ));
-            // #436: Community and the other pages that stop at the bar, under it.
-            addPreference(new TogglePreference(
-                    context,
-                    "Pages under the bar",
-                    "Lets Profile, Inbox, Home's Community grid and other pages that stop above the tabs run on under the see-through bar, so they show through it in place of the black or white band. Their last row still scrolls up clear of the tabs. Needs See-through bottom bar.",
-                    Settings.PAGES_UNDER_BOTTOM_BAR
-            ));
-            // #582: the iPhone's way, where only a picture that fills the screen runs under the bars.
-            addPreference(new TogglePreference(
-                    context,
-                    "Only videos that fill the screen go under the bars",
-                    "A video shorter than the screen stays between the status bar and the tabs on the main feed, the way TikTok shows it on an iPhone. A taller one still runs on under them. Needs See-through bottom bar.",
-                    Settings.ONLY_FULL_VIDEOS_UNDER_BARS
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Floating bottom bar",
-                    "Show the main feed's tabs on a rounded, see-through dark pill that floats over the video. Needs See-through bottom bar.",
-                    Settings.FLOATING_BOTTOM_BAR
-            ));
-            addPreference(new ChoicePreference(context, "Pill height", Settings.GLASS_BAR_HEIGHT,
-                    new String[]{"Compact", "Standard"},
-                    new String[]{"compact", "standard"})
-                    .withNote("How tall the main feed's floating pill is inside the bar. Compact leaves more of the video showing around it. The tabs keep their size and their taps."));
             addPreference(new ChoicePreference(context, "Pill corners", Settings.GLASS_CORNERS,
                     new String[]{"Standard", "Rounder", "Fully round"},
-                    new String[]{"standard", "rounder", "round"})
+                    new String[]{"standard", "rounder", "round"}).withCorners()
                     .withNote("Round the corners of glass sheets, the floating bar and its lens. LIVE panels stay as they are."));
-            addPreference(new TogglePreference(
-                    context,
-                    "Collapse the bottom bar",
-                    "Tap a small arrow beside Profile to slide the bottom bar away, on the feed and on every other tab. What's on the page moves down into the bar's place. The arrow brings the bar back.",
-                    Settings.COLLAPSE_BOTTOM_BAR
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Hide the line above the bottom bar",
-                    "Hide the thin light line along the top edge of the bottom bar, on the feed and on every other tab.",
-                    Settings.HIDE_BOTTOM_BAR_LINE
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Liquid glass look",
-                    "Draw the main feed's floating pill as glass, lighter and more see-through, with a bright rim along its top edge. Needs Floating bottom bar.",
-                    Settings.LIQUID_GLASS_BOTTOM_BAR
-            ));
             addPreference(new ChoicePreference(context, "Glass opacity", Settings.GLASS_OPACITY,
                     new String[]{"Most see-through", "More see-through", "Standard", "Frosted"},
                     new String[]{"clear", "light", "standard", "frosted"}).withSlider()
                     .withNote("Choose how much shows through glass sheets and the bottom bar. LIVE panels stay as they are."));
-            addPreference(new TogglePreference(
-                    context,
-                    "Glass lens on the current tab",
-                    "On the main feed, a raised bubble of glass sits behind the tab you're on and slides to the next tab you pick. Works on any bottom bar, with or without Liquid glass look.",
-                    Settings.GLASS_TAB_LENS
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Slide across the tabs",
-                    "On the main feed, slide a finger along the tabs and the lens follows it. Let go and that tab opens. Taps and long presses work as before. Needs Glass lens on the current tab.",
-                    Settings.GLASS_TAB_SLIDE
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Liquid glass when held",
-                    "On the main feed, hold a finger on the tabs and the glass lens slides under it and swells, the tab beneath it grows, and they wobble back when you let go. On Android 13 and up the tabs bend at the lens's edge and split into color, and with Blur the video behind the bar so does the video. Needs Glass lens on the current tab.",
-                    Settings.GLASS_LIQUID_HOLD
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Haptics on the tabs",
-                    "On the main feed, a light tick each time the glass lens passes a tab, as it slides after a tap or under your finger. Needs Glass lens on the current tab.",
-                    Settings.GLASS_HAPTICS
-            ));
-            addPreference(new ChoicePreference(context, "Haptic style", Settings.GLASS_HAPTIC_STYLE,
-                    new String[]{"Short pulse", "Phone's click", "Soft tick", "Full tick"},
-                    new String[]{"short", "system", "soft", "full"})
-                    .withNote("The tick on the main feed's tabs. Short pulse is one quick tap of the motor. Phone's click is the click your phone makes elsewhere. Soft tick rings a little longer. Full tick is the phone's strongest tick."));
-            addPreference(new TogglePreference(
-                    context,
-                    "Blur the video behind the bar",
-                    "Blur the part of the video that sits behind the glass pill on the main feed, so it looks like frosted glass. Needs Liquid glass look and Android 12 and up.",
-                    Settings.GLASS_VIDEO_BLUR
-            ));
-            addPreference(new ChoicePreference(context, "Blur strength", Settings.GLASS_BLUR_STRENGTH,
-                    new String[]{"Soft blur", "Standard", "Strong blur"},
-                    new String[]{"light", "standard", "strong"})
-                    .withNote("How much the video behind the glass pill on the main feed is blurred."));
-            addPreference(new TogglePreference(
-                    context,
-                    "Bend the video at the edges",
-                    "The glass pill's edges bend the blurred feed video behind them, like the rim of real glass, and its colors come through a little richer. Needs Blur the video behind the bar and Android 13 and up.",
-                    Settings.GLASS_REFRACTION
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Light the glass rim",
-                    "Light the main feed's glass pill from the top left, so its rim shines on the curve facing the light and stays faint where it turns away, in place of the plain bright line along the top. Needs Liquid glass look and Android 13 and up.",
-                    Settings.GLASS_EDGE_LIGHT
-            ));
-            addPreference(new TogglePreference(
-                    context,
-                    "Glass bar motion",
-                    "The main feed's glass pill swells a little when you press and hold anywhere on it, lighting up under your finger, and squishes while the feed scrolls, then springs back. Needs Liquid glass look and Android 13 and up.",
-                    Settings.GLASS_BAR_MOTION
-            ));
             addPreference(new TogglePreference(
                     context,
                     "Glass sheets and menus",
@@ -1572,8 +1506,8 @@ public final class InterfacePreferenceCategory extends ConditionalPreferenceCate
                     Settings.RAIL_HOLD_FAVORITES));
             // #433: TikTok's own long press on Favorites, which the hook above can skip.
             if (SettingsStatus.advancedDownloadsEnabled) {
-                addPreference(new TogglePreference(context, "Hold TikTok's save button to download",
-                        "Press and hold the save button in the right column to save the video with your download "
+                addPreference(new TogglePreference(context, "Hold TikTok's Favorites button to download",
+                        "Press and hold the Favorites button in the right column to save the video with your download "
                                 + "settings. A tap still adds it to Favorites. It wins over Hold speed on Favorites.",
                         Settings.HOLD_SAVE_TO_DOWNLOAD));
                 // #570: the hold and Download can go to different places.

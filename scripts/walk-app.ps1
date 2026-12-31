@@ -477,8 +477,18 @@ function Restore-WalkTabs([string]$From, [int]$Height) {
 function Select-WalkRow($Nodes, [string]$Label, [string]$Id, [int]$Height) {
     # The band starts under the toolbar, which ends at 0.095 of the height on the S22, where the
     # first row's title (Search settings) sits at 0.117: a 0.12 cutoff never saw it.
-    return @(Find-UiNode -Nodes $Nodes -Label $Label -Id $Id |
-            Where-Object { $_.Top -gt $Height * 0.10 -and $_.Bottom -lt $Height * 0.95 }) | Select-Object -First 1
+    $found = @(Find-UiNode -Nodes $Nodes -Label $Label -Id $Id |
+            Where-Object { $_.Top -gt $Height * 0.10 -and $_.Bottom -lt $Height * 0.95 })
+    # A section heading can carry its first row's name and the same "title" id (the Privacy
+    # heading over the Privacy row since the 12-28 settings redesign), and tapping it opens
+    # nothing. A row has its icon or its chevron frame level with its title; a heading has neither.
+    $marks = @($Nodes | Where-Object { $_.Id -ceq 'icon' -or $_.Id -ceq 'widget_frame' })
+    $rows = @($found | Where-Object {
+            $candidate = $_
+            @($marks | Where-Object { $_.Y -ge $candidate.Top -and $_.Y -le $candidate.Bottom }).Count -gt 0
+        })
+    if ($rows.Count -gt 0) { return $rows[0] }
+    return $found | Select-Object -First 1
 }
 
 function Find-WalkRow([string]$Label, [int]$Width, [int]$Height, [string]$Name, [string]$Id) {
@@ -552,8 +562,10 @@ function Invoke-WalkScrollToEnd([string]$Name, [int]$Width, [int]$Height, [strin
 }
 
 function Test-WalkHushfeedHome([string]$HubLabel, [string]$Name) {
+    # The settings bar's search button, named by its content description: the search row it
+    # replaced (id "title") is folded behind it since the 2026-12-28 look.
     $hub = Get-WalkScreen $Name
-    return [bool]@(Find-UiNode -Nodes $hub -Label $HubLabel -Id 'title')
+    return [bool]@($hub | Where-Object { $_.Desc -match $HubLabel -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top })
 }
 
 # Opens Hushfeed's home: Profile's menu > Settings and privacy > Hushfeed first, then a long press
@@ -798,7 +810,8 @@ try {
             if (-not $row) { $faults.Add("no row for $title on the Hushfeed home"); continue }
             Invoke-WalkTap $row "open $title" 2500 $label
             $page = Get-WalkScreen "page $title"
-            if (-not (& $onPage $page) -or -not @(Find-UiNode -Nodes $page -Label $label -Id 'title' | Where-Object { $_.Top -lt $H * 0.5 })) {
+            # The page names itself in the bar by Back, above the pinned tabs.
+            if (-not (& $onPage $page) -or -not @(Find-UiNode -Nodes $page -Label $label | Where-Object { $_.Text -and $_.Bottom -lt $H * 0.11 })) {
                 $faults.Add("$title opened no page of its own"); Invoke-WalkBack $title; continue
             }
             # Every page ends with Reset to defaults but the two with nothing of their own to reset
@@ -806,12 +819,38 @@ try {
             $stopLabel = if ($title -in @('Pause and diagnostics', 'Backup and restore')) { $null } else { $resetLabel }
             if (-not (Invoke-WalkScrollToEnd $title $W $H $stopLabel $null)) { $faults.Add("$title did not reach its final controls"); Invoke-WalkBack $title; continue }
             Save-WalkShot "$title page"
+            # Modify bottom bar opens over Feed tabs as a dialog with two tabs of its own: shoot
+            # both, then Back leaves it unsaved, as Cancel does.
+            if ($title -eq 'Feed tabs') {
+                $editorLabel = Get-WalkTitleLabel 'Modify bottom bar' $translations
+                $editorRow = Find-WalkRow $editorLabel $W $H 'Modify bottom bar row' 'title'
+                if (-not $editorRow) {
+                    $faults.Add('Feed tabs has no Modify bottom bar row')
+                } else {
+                    Invoke-WalkTap $editorRow 'open Modify bottom bar' 2500 $editorLabel
+                    Save-WalkShot 'Modify bottom bar'
+                    $lookLabel = Get-WalkTitleLabel 'Appearance' $translations
+                    $editorNodes = Get-WalkScreen 'Modify bottom bar tabs'
+                    $lookTab = @(Find-UiNode -Nodes $editorNodes -Label $lookLabel | Where-Object { $_.Text }) | Select-Object -First 1
+                    if (-not $lookTab) {
+                        $faults.Add('Modify bottom bar has no Appearance tab')
+                    } else {
+                        Invoke-WalkTap $lookTab 'open Appearance' 2000 $lookLabel
+                        Save-WalkShot 'Modify bottom bar appearance'
+                    }
+                    Invoke-WalkBack 'Modify bottom bar'
+                }
+            }
             Invoke-WalkBack $title
             $backHome = Get-WalkScreen "home after $title"
             if ((& $onPage $backHome) -or -not @(Find-UiNode -Nodes $backHome -Label $pageLabel -Id 'title')) { $faults.Add("Back from $title didn't return to the Hushfeed home"); break }
             Complete-WalkScreen "settings: $title"
         }
-        $row = Find-WalkRow $searchLabel $W $H 'home for search' 'title'
+        # Search opens from the bar's button at the top of the home page. The redesigned bar's
+        # button reaches 0.114 of the height on a 1080x2400 emulator, so it's found by its top.
+        $homeNodes = Get-WalkScreen 'home for search'
+        $row = @($homeNodes | Where-Object { $_.Desc -match $searchLabel -and $_.Top -lt $H * 0.11 -and $_.Right -gt $_.Left }) | Select-Object -First 1
+        if (-not $row) { $faults.Add('no search button in the Hushfeed bar') }
         if ($row) {
             Invoke-WalkTap $row 'Search settings' 2500 $searchLabel
             # English words stay searchable beside a translation, so "pause" finds

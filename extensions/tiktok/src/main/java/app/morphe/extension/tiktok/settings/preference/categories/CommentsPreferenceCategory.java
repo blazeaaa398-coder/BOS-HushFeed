@@ -7,7 +7,9 @@ package app.morphe.extension.tiktok.settings.preference.categories;
 import android.content.Context;
 import android.preference.PreferenceScreen;
 
+import app.morphe.extension.tiktok.comment.CommentFonts;
 import app.morphe.extension.tiktok.feed.GlassSheets;
+import app.morphe.extension.tiktok.settings.L10n;
 import app.morphe.extension.tiktok.settings.Settings;
 import app.morphe.extension.tiktok.settings.SettingsStatus;
 import app.morphe.extension.tiktok.settings.preference.ChoicePreference;
@@ -15,6 +17,8 @@ import app.morphe.extension.tiktok.settings.preference.InputTextPreference;
 import app.morphe.extension.tiktok.settings.preference.NumberInputPreference;
 import app.morphe.extension.tiktok.settings.preference.SectionHeadingPreference;
 import app.morphe.extension.tiktok.settings.preference.TogglePreference;
+import app.morphe.extension.tiktok.translation.ServiceTranslations;
+import app.morphe.extension.tiktok.translation.TranslationService;
 
 /**
  * Reading comments, hiding some of them, and blocking who wrote them. The page was one card
@@ -36,6 +40,7 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                 || SettingsStatus.videoAutoTranslateEnabled
                 || SettingsStatus.translateIntoEnabled
                 || SettingsStatus.commentTranslateButtonEnabled
+                || SettingsStatus.translationServiceEnabled
                 || SettingsStatus.languagePageTranslationsEnabled
                 || SettingsStatus.feedTranslationsEnabled
                 || SettingsStatus.hideCommentQuickReactionsEnabled
@@ -63,6 +68,7 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                 || SettingsStatus.videoAutoTranslateEnabled
                 || SettingsStatus.translateIntoEnabled
                 || SettingsStatus.commentTranslateButtonEnabled
+                || SettingsStatus.translationServiceEnabled
                 || SettingsStatus.languagePageTranslationsEnabled
                 || SettingsStatus.feedTranslationsEnabled
                 || SettingsStatus.commentSortControlsEnabled
@@ -133,6 +139,9 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                     Settings.COMMENT_TRANSLATE_BUTTON
             ));
         }
+        if (SettingsStatus.translationServiceEnabled) {
+            addTranslationServiceRows(context);
+        }
         if (SettingsStatus.languagePageTranslationsEnabled || SettingsStatus.feedTranslationsEnabled) {
             addPreference(new TogglePreference(
                     context,
@@ -149,6 +158,36 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                             + "creator options, instead of the shorter one your account got. "
                             + "Restart TikTok to see the change.",
                     Settings.COMMENT_SORT_CONTROLS
+            ));
+            // The menu's own options, read each time it opens, so these need no restart (#858).
+            addPreference(new TogglePreference(
+                    context,
+                    "Hide sorting by newest",
+                    "Takes Newest out of the comment sort menu. Top always stays. If the comments "
+                            + "are sorted by Newest, they go back to Top the next time you open the menu.",
+                    Settings.COMMENT_SORT_HIDE_NEWEST
+            ));
+            addPreference(new TogglePreference(
+                    context,
+                    "Hide sorting by media",
+                    "Takes With media out of the comment sort menu. Top always stays. If the comments "
+                            + "are sorted that way, they go back to Top the next time you open the menu.",
+                    Settings.COMMENT_SORT_HIDE_MEDIA
+            ));
+            addPreference(new TogglePreference(
+                    context,
+                    "Hide sorting by creator",
+                    "Takes From creator out of the comment sort menu. Top always stays. If the comments "
+                            + "are sorted that way, they go back to Top the next time you open the menu.",
+                    Settings.COMMENT_SORT_HIDE_CREATOR
+            ));
+            addPreference(new TogglePreference(
+                    context,
+                    "Order Top by likes",
+                    "While the comments are sorted by Top, each batch that loads goes from most to "
+                            + "fewest likes. Comments already on screen don't move, a pinned comment "
+                            + "stays where TikTok put it, and nothing extra is loaded.",
+                    Settings.COMMENT_SORT_BY_LIKES
             ));
         }
         if (GlassSheets.canAdjustComments()) {
@@ -209,6 +248,15 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
             ));
             addPreference(new TogglePreference(
                     context,
+                    "Reply only from the Reply button",
+                    "A tap on a comment's text, or one that misses the heart, no longer opens "
+                            + "the reply box. Tap Reply under the comment to answer it. Holding a "
+                            + "comment still opens its menu, and with a screen reader on, rows work "
+                            + "as before.",
+                    Settings.REPLY_ONLY_FROM_REPLY_BUTTON
+            ));
+            addPreference(new TogglePreference(
+                    context,
                     "Search within comments",
                     "Adds a search box that finds comments already loaded on this video, by "
                             + "words or username. It doesn't search all of TikTok.",
@@ -237,6 +285,7 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                             + "show as emoji on your phone. Other people may see the code.",
                     Settings.COMMENT_BRACKET_EMOJI
             ));
+            addCommentFontRow(context);
             addPreference(new TogglePreference(
                     context,
                     "Links in comments open",
@@ -244,6 +293,13 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                             + "out by hand. Tapping anywhere else in the comment still does what "
                             + "it did.",
                     Settings.COMMENT_LINKS
+            ));
+            addPreference(new TogglePreference(
+                    context,
+                    "Plain names in comments",
+                    "An @name in a comment is drawn in the same color as the rest of the "
+                            + "comment instead of TikTok's blue. A tap on it still opens the profile.",
+                    Settings.COMMENT_PLAIN_MENTIONS
             ));
             addPreference(new TogglePreference(
                     context,
@@ -617,6 +673,62 @@ public class CommentsPreferenceCategory extends ConditionalPreferenceCategory {
                     Settings.ENABLE_VOICE_COMMENTS
             ));
         }
+    }
+
+    /** The comment font (#832): each style's name, with a sample written in it. */
+    private void addCommentFontRow(Context context) {
+        CommentFonts.Style[] styles = CommentFonts.Style.values();
+        String[] names = {
+                L10n.t(context, "Normal"),
+                L10n.t(context, "Bold"),
+                L10n.t(context, "Italic"),
+                L10n.t(context, "Bold italic"),
+                L10n.t(context, "Bold without serifs"),
+                L10n.t(context, "Typewriter"),
+                L10n.t(context, "Outlined"),
+        };
+        String[] labels = new String[styles.length];
+        String[] values = new String[styles.length];
+        for (int index = 0; index < styles.length; index++) {
+            values[index] = styles[index].value;
+            // The sample goes on its own line: the name is a table entry and the sample a value.
+            labels[index] = index == 0 ? names[index]
+                    : names[index] + "\n" + CommentFonts.convert(styles[index], "Abc 123");
+        }
+        addPreference(new ChoicePreference(context, "Comment font", Settings.COMMENT_FONT, labels, values)
+                .withNote("Letters and numbers you type in a comment change to this style as you write, "
+                        + "and everyone sees them that way. @mentions, #hashtags and links stay as typed. "
+                        + "Styled letters take twice the room, so a long comment fits less."));
+    }
+
+    /**
+     * Which service translates comments, and what it's asked with (#852). The key row waits,
+     * greyed, until a service other than TikTok's is picked, and the base URL and model rows
+     * until OpenAI-compatible is.
+     */
+    private void addTranslationServiceRows(Context context) {
+        String[] labels = {"TikTok", "DeepL", "Google Cloud Translation", "OpenAI-compatible"};
+        String[] values = {TranslationService.TIKTOK, TranslationService.DEEPL, TranslationService.GOOGLE,
+                TranslationService.OPENAI};
+        addPreference(new ChoicePreference(context, "Translation service", Settings.COMMENT_TRANSLATION_SERVICE,
+                labels, values)
+                .withNote("TikTok's own translator is the default. With another service picked, the text of "
+                        + "each comment you translate goes to that service with your key, and nothing else does."));
+        addPreference(new InputTextPreference(context, "API key",
+                "Your key for the service picked above. It isn't shown, logged or put in a backup.",
+                Settings.COMMENT_TRANSLATION_KEY)
+                .withSecret()
+                .withSealing(ServiceTranslations.keySealing()));
+        addPreference(new InputTextPreference(context, "Base URL",
+                "Where your OpenAI-compatible service answers, up to /v1. Use https, or plain http only "
+                        + "for this phone or your home network.",
+                Settings.COMMENT_TRANSLATION_BASE_URL)
+                .withCheck(TranslationService::baseUrlProblem)
+                .withNameKeyboard());
+        addPreference(new InputTextPreference(context, "Model",
+                "The model name your service expects, like gpt-4o-mini.",
+                Settings.COMMENT_TRANSLATION_MODEL)
+                .withNameKeyboard());
     }
 
     /** What the translation switch brings back, by which of its two hooks this build has. */

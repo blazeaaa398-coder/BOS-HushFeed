@@ -36,6 +36,7 @@ import android.view.Window;
 import android.widget.TextView;
 
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.settings.preference.LogBufferManager;
 import app.morphe.extension.tiktok.navigation.BottomBarHeight;
 import app.morphe.extension.tiktok.settings.Settings;
 
@@ -43,6 +44,8 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Collections;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
@@ -117,13 +120,50 @@ public final class SeeThroughBottomBar {
      * little and the feed's caption goes up by as much ({@link #riseOver}).
      */
     static final int PILL_RISE_DP = 4;
-    /** How much slimmer a compact pill is on each side, and the shortest one is drawn, in dp. */
-    static final int COMPACT_INSET_DP = 2, MIN_PILL_DP = 40;
+    /** How far past the pill's top a held lens swells on the tallest bar, with the pill swelling too, in dp. */
+    static final int SWELL_ROOM_DP = 7;
+    /** The shortest pill that's drawn, in dp. */
+    static final int MIN_PILL_DP = 40;
     /** How far the first and last tabs' slots stay in from the pill's ends, in dp. */
     static final int TAB_INNER_DP = 7;
 
+    /** How much slimmer Pill height makes the pill, at its top and again at its bottom. */
+    private static float pillInsetDp(String pillHeight) {
+        if ("shorter".equals(pillHeight)) return 5f;
+        if ("short".equals(pillHeight)) return 3.5f;
+        return "compact".equals(pillHeight) ? 2f : 0f;
+    }
+
+    /** The narrowest pill Pill width gives, in percent of the bar, which is as wide as the feed. */
+    public static final int MIN_WIDTH_PERCENT = 50;
+
+    /** The percentage of the bar's width that's picked in Pill width, or 0 for "standard". */
+    public static int widthPercent(String pillWidth) {
+        // Checked before parsing: this runs on each draw.
+        if (pillWidth.isEmpty() || !Character.isDigit(pillWidth.charAt(0))) return 0;
+        try {
+            return Math.max(MIN_WIDTH_PERCENT, Math.min(100, Integer.parseInt(pillWidth)));
+        } catch (NumberFormatException damaged) {
+            return 0;
+        }
+    }
+
+    /** The percentage of a bar {@code width} pixels wide that "standard" comes to. */
+    public static int standardWidthPercent(int width, float density) {
+        return width <= 0 ? 100 : Math.round(100f - 200f * sidePx(width, density, "standard") / width);
+    }
+
+    /** Whether {@code x}, {@code y}, in the bar's own pixels, are on a pill with a picked width. */
+    static boolean onSizedPill(ViewGroup bar, float x, float y) {
+        Drawable background = bar.getBackground();
+        return widthPercent(Settings.GLASS_BAR_WIDTH.get()) > 0 && background instanceof FloatingBackground
+                && ((FloatingBackground) background).pillRect.contains(Math.round(x), Math.round(y));
+    }
+
     /** How far the pill keeps from each side of a bar {@code width} pixels wide. */
-    static int sidePx(int width, float density) {
+    static int sidePx(int width, float density, String pillWidth) {
+        int percent = widthPercent(pillWidth);
+        if (percent > 0) return Math.round(width * (100 - percent) / 200f);
         int minimum = Math.round(PILL_MIN_SIDE_DP * density);
         int maximum = Math.round(PILL_MAX_SIDE_DP * density);
         int byShare = Math.round(width * PILL_SIDE_SHARE);
@@ -132,18 +172,17 @@ public final class SeeThroughBottomBar {
 
     /**
      * The pill over a bar with {@code bar} bounds, put in {@code out}: in from the sides by
-     * {@link #sidePx}, {@link #PILL_RISE_DP} above the top, a hairline in from the bottom, and for
-     * a {@code compact} pill {@link #COMPACT_INSET_DP} in from both, less if that would leave it
-     * shorter than {@link #MIN_PILL_DP}.
+     * {@link #sidePx}, {@link #PILL_RISE_DP} above the top, a hairline in from the bottom, and
+     * {@link #pillInsetDp} in from both, less if that would leave it shorter than {@link #MIN_PILL_DP}.
      */
-    static void pillBounds(Rect bar, float density, boolean compact, Rect out) {
-        int side = sidePx(bar.width(), density);
+    static void pillBounds(Rect bar, float density, String pillHeight, String pillWidth, Rect out) {
+        int side = sidePx(bar.width(), density, pillWidth);
         int gap = Math.round(PILL_GAP_DP * density);
         int rise = Math.round(PILL_RISE_DP * density);
-        int inset = 0;
-        if (compact) {
+        int inset = Math.round(pillInsetDp(pillHeight) * density);
+        if (inset > 0) {
             int room = (bar.height() + rise - gap - Math.round(MIN_PILL_DP * density)) / 2;
-            inset = Math.max(0, Math.min(Math.round(COMPACT_INSET_DP * density), room));
+            inset = Math.max(0, Math.min(inset, room));
         }
         out.set(bar.left + side, bar.top - rise + inset, bar.right - side, bar.bottom - gap - inset);
     }
@@ -184,7 +223,7 @@ public final class SeeThroughBottomBar {
         if (bar == null || !(bar.getBackground() instanceof FloatingBackground) || bar.getHeight() <= 0) return 0;
         Rect pill = new Rect();
         pillBounds(new Rect(0, 0, bar.getWidth(), bar.getHeight()), ((FloatingBackground) bar.getBackground()).density,
-                "compact".equals(Settings.GLASS_BAR_HEIGHT.get()), pill);
+                Settings.GLASS_BAR_HEIGHT.get(), Settings.GLASS_BAR_WIDTH.get(), pill);
         return Math.max(0, -pill.top);
     }
 
@@ -239,14 +278,32 @@ public final class SeeThroughBottomBar {
 
     /**
      * The corner radius Pill corners gives the pill, or the lens with {@code lens}, for a shape
-     * {@code height} tall: 12dp and 8dp for "standard", 20dp and 14dp for "rounder", and half the
-     * height otherwise, which is never passed.
+     * {@code height} tall: from 12dp and 8dp for "standard" to half the height for "round", which is
+     * never passed. "rounder", 20dp and 14dp, was a step of its own before the slider.
      */
     static float cornerPx(String corners, boolean lens, float height, float density) {
         float half = Math.max(0f, height / 2f);
-        if ("standard".equals(corners)) return Math.min((lens ? 8 : 12) * density, half);
         if ("rounder".equals(corners)) return Math.min((lens ? 14 : 20) * density, half);
-        return half;
+        float standard = Math.min((lens ? 8 : 12) * density, half);
+        return standard + (half - standard) * cornerPercent(corners) / 100f;
+    }
+
+    /** How far {@code corners} is from "standard", 0, to "round", 100. */
+    public static int cornerPercent(String corners) {
+        if ("standard".equals(corners)) return 0;
+        if ("rounder".equals(corners)) return 60;
+        // Checked before parsing: this runs on each draw, where a throw for each word costs too much.
+        if (corners.isEmpty() || !Character.isDigit(corners.charAt(0))) return 100;
+        try {
+            return Math.max(0, Math.min(100, Integer.parseInt(corners)));
+        } catch (NumberFormatException damaged) {
+            return 100;
+        }
+    }
+
+    /** What Pill corners saves for {@code percent}: the words at both ends, and the number between them. */
+    public static String cornersAt(int percent) {
+        return percent <= 0 ? "standard" : percent >= 100 ? "round" : Integer.toString(percent);
     }
 
     /** What Glass opacity multiplies the glass's tint by. */
@@ -598,7 +655,7 @@ public final class SeeThroughBottomBar {
         /** The pill's bounds in the bar, as last laid out. */
         final Rect pillRect = new Rect();
         /** The Pill height and Pill corners the pill was last laid out with. */
-        private String height, corners;
+        private String height, corners, width;
         /** The bar's side padding the pill was last laid out inside ({@link #tabRoom}, #567). */
         private int padLeft, padRight;
         private final Rect room = new Rect();
@@ -642,16 +699,17 @@ public final class SeeThroughBottomBar {
         }
 
         /**
-         * Places the pill in {@code bounds}, inside the bar's side padding, by the Pill height and
-         * Pill corners picked.
+         * Places the pill in {@code bounds}, inside the bar's side padding, by the Pill height,
+         * Pill width and Pill corners picked.
          */
         private void layOut(Rect bounds) {
             height = Settings.GLASS_BAR_HEIGHT.get();
+            width = Settings.GLASS_BAR_WIDTH.get();
             corners = Settings.GLASS_CORNERS.get();
             ViewGroup bar = bar();
             padLeft = bar == null ? 0 : bar.getPaddingLeft();
             padRight = bar == null ? 0 : bar.getPaddingRight();
-            pillBounds(tabRoom(bounds, padLeft, padRight, room), density, "compact".equals(height), pillRect);
+            pillBounds(tabRoom(bounds, padLeft, padRight, room), density, height, width, pillRect);
             Drawable inner = getDrawable();
             if (inner instanceof GradientDrawable) {
                 ((GradientDrawable) inner).setCornerRadius(cornerPx(corners, false, pillRect.height(), density));
@@ -660,12 +718,13 @@ public final class SeeThroughBottomBar {
         }
 
         /**
-         * True when the pill was laid out with another Pill height, Pill corners or side padding
-         * than {@code bar} has now. TikTok switches its tablet bar's style by its padding, which
+         * True when the pill was laid out with another Pill height, Pill width, Pill corners or
+         * side padding than {@code bar} has now. TikTok switches its tablet bar's style by its padding, which
          * gives the background no new bounds when the bar keeps its size (#567).
          */
         private boolean laidOutStale(ViewGroup bar) {
-            return !Settings.GLASS_BAR_HEIGHT.get().equals(height) || !Settings.GLASS_CORNERS.get().equals(corners)
+            return !Settings.GLASS_BAR_HEIGHT.get().equals(height) || !Settings.GLASS_BAR_WIDTH.get().equals(width)
+                    || !Settings.GLASS_CORNERS.get().equals(corners)
                     || bar != null && (bar.getPaddingLeft() != padLeft || bar.getPaddingRight() != padRight);
         }
 
@@ -678,6 +737,7 @@ public final class SeeThroughBottomBar {
                 // Also here, so the first frame already has them in place.
                 placeTabs(bar, pillRect, density);
                 followTabs(bar);
+                TabLens.keepSlide(bar);
             }
             Rect bounds = getBounds();
             if (fill != 0) {
@@ -763,6 +823,7 @@ public final class SeeThroughBottomBar {
          */
         private boolean beforeFrame() {
             ViewGroup bar = watch.bar();
+            if (bar != null && bar.getBackground() != this && painted(bar)) keepPill(bar);
             if (bar == null || bar.getBackground() != this) {
                 if (bar != null && !(bar.getBackground() instanceof FloatingBackground)) putTabsBack(bar);
                 watch.off();
@@ -775,6 +836,18 @@ public final class SeeThroughBottomBar {
             // A tab's new ink redraws the tab alone, never the bar's background under it.
             if (followTabs(bar) || stale || moving) invalidateSelf();
             return true;
+        }
+
+        /**
+         * Puts the pill back on a bar TikTok colored over it. TikTok does that as it comes back to a
+         * page or its size changes, often with no layout pass after it.
+         */
+        private void keepPill(ViewGroup bar) {
+            BACKGROUNDS.put(bar, bar.getBackground());
+            bar.setBackground(this);
+            int color = stripColor(bar);
+            if (fill != 0) setFill(color);
+            if (strip != 0) setStrip(color);
         }
 
         ViewGroup bar() {
@@ -1024,16 +1097,20 @@ public final class SeeThroughBottomBar {
     /**
      * Where the lens goes behind a selected tab spanning {@code tab}, put in {@code out}: as wide
      * as the tab's slot on the pill and {@link #LENS_GROW_DP} more each side, on the tab's middle,
-     * kept {@link #LENS_INSET_DP} inside the pill. False when there's no room for it.
+     * kept {@link #LENS_INSET_DP} inside the pill. An end tab short of room loses as much on both
+     * sides, so its icon stays in the middle. False when there's no room for it.
      */
     static boolean lensSpan(RectF tab, Rect pill, int tabs, float density, RectF out) {
         float inset = LENS_INSET_DP * density;
         float slot = tabs <= 0 ? tab.width() : (pill.width() - 2f * TAB_INNER_DP * density) / tabs;
         float half = Math.min(tab.width(), slot) / 2f + LENS_GROW_DP * density;
-        float left = Math.max(pill.left + inset, tab.centerX() - half);
-        float right = Math.min(pill.right - inset, tab.centerX() + half);
-        if (right - left < inset * 2f) return false;
-        out.set(left, pill.top + inset, right, pill.bottom - inset);
+        // Tabs that fill the bar from edge to edge all get the end tabs' width, so the lens keeps
+        // its size as it slides.
+        if (Math.abs(tab.width() * tabs - pill.width()) <= tabs) half = Math.min(half, tab.width() / 2f - inset);
+        float middle = tab.centerX();
+        half = Math.min(half, Math.min(middle - pill.left, pill.right - middle) - inset);
+        if (half < inset) return false;
+        out.set(middle - half, pill.top + inset, middle + half, pill.bottom - inset);
         return true;
     }
 
@@ -1492,7 +1569,8 @@ public final class SeeThroughBottomBar {
          * bar wears ({@link LensHost}), and the glass pill under Glass bar motion (#573).
          */
         private static void keepSlide(ViewGroup bar) {
-            if (!Settings.GLASS_TAB_SLIDE.get() && !Settings.GLASS_LIQUID_HOLD.get() && !GlassBarMotion.wanted()) return;
+            if (!Settings.GLASS_TAB_SLIDE.get() && !Settings.GLASS_LIQUID_HOLD.get() && !GlassBarMotion.wanted()
+                    && widthPercent(Settings.GLASS_BAR_WIDTH.get()) == 0) return;
             Activity activity = activityOf(bar.getContext());
             Window window = activity == null ? null : activity.getWindow();
             if (window == null) return;
@@ -1932,6 +2010,30 @@ public final class SeeThroughBottomBar {
         return THEIRS;
     }
 
+    /** The pill each bar was last given. */
+    private static final Map<View, WeakReference<FloatingBackground>> PILLS = new WeakHashMap<>();
+
+    /** Puts the pill {@code bar} had back over a background TikTok gave it since, true if it had one. */
+    static boolean putPillBack(View bar) {
+        WeakReference<FloatingBackground> held = PILLS.get(bar);
+        FloatingBackground pill = held == null ? null : held.get();
+        if (pill == null || !painted(bar)) return false;
+        pill.keepPill((ViewGroup) bar);
+        return true;
+    }
+
+    /** Stops the pill {@code bar} had from coming back once the bar has another look. */
+    private static void forgetPill(View bar) {
+        WeakReference<FloatingBackground> held = PILLS.remove(bar);
+        FloatingBackground pill = held == null ? null : held.get();
+        if (pill != null) pill.watch.off();
+    }
+
+    /** Whether TikTok put a background of its own on a bar this class still dresses. */
+    private static boolean painted(View bar) {
+        return BACKGROUNDS.containsKey(bar) && kind(bar.getBackground()) == THEIRS;
+    }
+
     /** True for a glass background that blurs the video behind it. */
     private static boolean blurs(Drawable background) {
         return background instanceof GlassBackground && ((GlassBackground) background).blur != null;
@@ -2055,8 +2157,8 @@ public final class SeeThroughBottomBar {
 
     /**
      * The same, with {@code floating} drawing the floating pill (#124) in place of the clear
-     * background. A bar with no background of its own is a layout this wasn't written for, and
-     * keeps TikTok's look.
+     * background. TikTok 48.4.2 builds the bar with no background and colors it later, so one
+     * without gets its look too.
      */
     static void setBackgroundClear(View bar, boolean clear, boolean floating) {
         setBackgroundClear(bar, clear, floating, false);
@@ -2085,24 +2187,33 @@ public final class SeeThroughBottomBar {
         int kind = kind(current);
         float density = bar.getResources().getDisplayMetrics().density;
         if (clear) {
-            if (current == null) return;
             int wanted = !floating ? (lens ? CLEAR_LENS : CLEAR)
                     : !glass ? (lens ? FLOATING_LENS : FLOATING)
                     : lens ? GLASS_LENS : GLASS;
-            letPillRise(bar, floating);
+            letPillRise(bar, floating || lensSwells(lens));
             if (kind == wanted && (!(current instanceof GlassBackground) || blurs(current) == blur)) return;
             if (kind == THEIRS) BACKGROUNDS.put(bar, current);
             else carryColor(current, BACKGROUNDS.get(bar));
+            forgetPill(bar);
             bar.setBackground(wanted == GLASS_LENS ? new GlassLensBackground(density, blur)
                     : wanted == GLASS ? new GlassBackground(density, blur)
                     : wanted == FLOATING_LENS ? new FloatingLensBackground(density)
                     : wanted == FLOATING ? new FloatingBackground(density)
                     : wanted == CLEAR_LENS ? new ColorLensBackground(Color.TRANSPARENT, true, density)
                     : new ClearBackground());
-            if (!floating && bar instanceof ViewGroup) putTabsBack((ViewGroup) bar);
+            if (bar instanceof ViewGroup) {
+                // Watched before its first draw, since TikTok can color the bar before that.
+                if (floating) {
+                    FloatingBackground pill = (FloatingBackground) bar.getBackground();
+                    pill.watch.on((ViewGroup) bar);
+                    PILLS.put(bar, new WeakReference<>(pill));
+                }
+                else putTabsBack((ViewGroup) bar);
+            }
             return;
         }
-        letPillRise(bar, false);
+        letPillRise(bar, lensSwells(lens));
+        forgetPill(bar);
         if (lens) {
             // TikTok's own bar with the lens over it (#416).
             if (current == null || kind == THEIRS_LENS) return;
@@ -2127,13 +2238,23 @@ public final class SeeThroughBottomBar {
 
     /** The groups this class stopped clipping so a bar's pill could stand above it, by bar. */
     private static final Map<View, Opened> OPENED = new WeakHashMap<>();
-    /** How many groups up from a bar the pill may open: its parent and two around that. */
-    static final int RISE_DEPTH = 3;
+    /**
+     * How many groups up from a bar the pill may open. A backstop only: the walk stops at the first
+     * group with room for the pill. Three still left the pill's top shaved flat where TikTok nests
+     * its bar in more boxes of the bar's own height than that (#826).
+     */
+    static final int RISE_DEPTH = 8;
 
     /** What one bar's pill opened, each group to get its clipping back once the pill goes. */
     private static final class Opened {
         final List<WeakReference<ViewGroup>> children = new ArrayList<>();
         final List<WeakReference<ViewGroup>> padding = new ArrayList<>();
+        /** Views whose clip rectangle cut the pill, with the rectangle each had. */
+        final Map<View, Rect> bounds = new WeakHashMap<>();
+        /** Views whose fade cut the pill. */
+        final Set<View> faded = Collections.newSetFromMap(new WeakHashMap<>());
+        /** Views whose outline cut the pill. */
+        final Set<View> outlines = Collections.newSetFromMap(new WeakHashMap<>());
 
         static boolean holds(List<WeakReference<ViewGroup>> groups, ViewGroup group) {
             for (WeakReference<ViewGroup> held : groups) {
@@ -2150,8 +2271,9 @@ public final class SeeThroughBottomBar {
      * to that, so every group the raised pill reaches out of has to let it through: the bar's
      * parent always, then, once the bar is placed, a parent no taller than the bar (whose own
      * parent cut the pill at the bar's top, #646) and a padded parent the pill reaches into the
-     * top padding of. It stops at the first group with room for the pill: TikTok's bar parent
-     * spans the whole feed on the S22 (47.5.3 to 48.1.3), so there that's the only one.
+     * top padding of. A clip rectangle on the bar or a box the pill reaches out of cuts it too, so
+     * that goes while the pill shows. It stops at the first group with room for the pill: TikTok's
+     * bar parent spans the whole feed on the S22 (47.5.3 to 48.1.3), so there that's the only one.
      */
     static void letPillRise(View bar, boolean rise) {
         if (!rise) {
@@ -2165,15 +2287,29 @@ public final class SeeThroughBottomBar {
                 ViewGroup group = held.get();
                 if (group != null && !group.getClipToPadding()) group.setClipToPadding(true);
             }
+            for (Map.Entry<View, Rect> held : opened.bounds.entrySet()) {
+                // Only while it's still the one this took away: a rectangle set since is TikTok's.
+                if (held.getKey().getClipBounds() == null) held.getKey().setClipBounds(held.getValue());
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                for (View view : opened.faded) view.forceHasOverlappingRendering(true);
+            }
+            for (View view : opened.outlines) view.setClipToOutline(true);
             return;
         }
         // The pill's top in the view it's drawn in: above the bar by the rise.
-        float top = -Math.round(PILL_RISE_DP * bar.getResources().getDisplayMetrics().density);
+        float top = -roomOver(bar);
         boolean placed = bar.getHeight() > 0;
+        if (placed) RiseReport.INSTANCE.noteBar(bar);
         View child = bar;
         ViewParent parent = bar.getParent();
         for (int depth = 0; depth < RISE_DEPTH && top < 0 && parent instanceof ViewGroup; depth++) {
             ViewGroup group = (ViewGroup) parent;
+            unclip(bar, child, top);
+            unlayerFade(bar, child);
+            unclipOutline(bar, child);
+            // A layer of its own is only as large as the view, whatever its parents let through.
+            if (child.getLayerType() == View.LAYER_TYPE_HARDWARE) child.setLayerType(View.LAYER_TYPE_NONE, null);
             if (group.getClipChildren()) open(bar, group, false);
             // An unplaced bar says nothing about where the pill lands; only its parent opens, as before.
             if (!placed) return;
@@ -2184,6 +2320,27 @@ public final class SeeThroughBottomBar {
             child = group;
             parent = group.getParent();
         }
+    }
+
+    /** How far above {@code bar} its pill can draw, in pixels, with whatever swells on it. */
+    private static int roomOver(View bar) {
+        boolean swells = Settings.GLASS_TAB_LENS.get() || GlassBarMotion.wanted();
+        return Math.round((PILL_RISE_DP + (swells ? SWELL_ROOM_DP : 0))
+                * bar.getResources().getDisplayMetrics().density);
+    }
+
+    /** Whether a bar with the lens but no pill has to let a held lens out of its top. */
+    static boolean lensSwells(boolean lens) {
+        return lens && Settings.GLASS_LIQUID_HOLD.get();
+    }
+
+    /** Whether {@code group} would clip its children if the pill weren't raised out of it. */
+    public static boolean clipsWithoutPill(ViewGroup group) {
+        if (group.getClipChildren()) return true;
+        for (Opened opened : OPENED.values()) {
+            if (Opened.holds(opened.children, group)) return true;
+        }
+        return false;
     }
 
     /** Stops {@code group} clipping its children, or with {@code padding} clipping to its padding, for {@code bar}'s pill. */
@@ -2201,6 +2358,148 @@ public final class SeeThroughBottomBar {
             String what = padding ? "its top padding" : "its children";
             Logger.printDebug(() -> "Floating bottom bar: " + group.getClass().getSimpleName()
                     + " stopped clipping " + what + " so the pill's top shows");
+        }
+    }
+
+    /** Stops {@code view} clipping to its outline, which ends at its own top. */
+    private static void unclipOutline(View bar, View view) {
+        if (!view.getClipToOutline()) return;
+        Opened opened = OPENED.get(bar);
+        if (opened == null) {
+            opened = new Opened();
+            OPENED.put(bar, opened);
+        }
+        opened.outlines.add(view);
+        view.setClipToOutline(false);
+        Logger.printDebug(() -> "Floating bottom bar: " + view.getClass().getSimpleName()
+                + " stopped clipping to its outline so the pill's top shows");
+    }
+
+    /**
+     * Has a fade of {@code view} apply to each thing drawn in it. Android otherwise draws a faded
+     * view in a layer as large as the view, which cuts off the pill's top.
+     */
+    private static void unlayerFade(View bar, View view) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !view.getHasOverlappingRendering()) return;
+        Opened opened = OPENED.get(bar);
+        if (opened == null) {
+            opened = new Opened();
+            OPENED.put(bar, opened);
+        }
+        opened.faded.add(view);
+        view.forceHasOverlappingRendering(false);
+    }
+
+    /** Takes away {@code view}'s clip rectangle where it starts below the pill's top ({@code top}, in its own place). */
+    private static void unclip(View bar, View view, float top) {
+        Rect clip = view.getClipBounds();
+        if (clip == null || clip.top <= top) return;
+        Opened opened = OPENED.get(bar);
+        if (opened == null) {
+            opened = new Opened();
+            OPENED.put(bar, opened);
+        }
+        opened.bounds.put(view, clip);
+        view.setClipBounds(null);
+        Logger.printDebug(() -> "Floating bottom bar: " + view.getClass().getSimpleName()
+                + " stopped clipping at " + clip.top + " so the pill's top shows");
+    }
+
+    /**
+     * The FLOATING BOTTOM BAR section of the diagnostic report. A screenshot of a pill shaved flat
+     * says nothing about what cut it, and the S22 never does, so this lists every box from the bar
+     * up to the first one with room for the pill, with whatever in each can cut a child off, and
+     * anything drawn after the bar that covers where the pill stands (#646, #826).
+     */
+    static final class RiseReport implements LogBufferManager.ReportSection {
+        static final RiseReport INSTANCE = new RiseReport();
+        private WeakReference<View> bar = new WeakReference<>(null);
+        private boolean registered;
+
+        void noteBar(View bar) {
+            if (this.bar.get() != bar) this.bar = new WeakReference<>(bar);
+            if (registered) return;
+            registered = true;
+            LogBufferManager.registerReportSection(this);
+        }
+
+        @Override public String title() {
+            return "FLOATING BOTTOM BAR";
+        }
+
+        @Override public List<String> lines() {
+            List<String> lines = new ArrayList<>();
+            View bar = this.bar.get();
+            if (bar == null || !(bar.getBackground() instanceof FloatingBackground)) {
+                lines.add("No pill on screen right now");
+                return lines;
+            }
+            try {
+                float top = -roomOver(bar);
+                lines.add("The pill and its swell reach " + Math.round(-top) + " px above the bar");
+                lines.add("bar: " + describe(bar, top));
+                View child = bar;
+                ViewParent parent = bar.getParent();
+                for (int depth = 1; depth <= RISE_DEPTH + 1 && parent instanceof ViewGroup; depth++) {
+                    ViewGroup group = (ViewGroup) parent;
+                    top += child.getTop() + child.getTranslationY() - group.getScrollY();
+                    lines.add(depth + " up: " + describe(group, top) + drawnOver(group, child, top));
+                    if (top >= 0) break;
+                    child = group;
+                    parent = group.getParent();
+                }
+            } catch (Throwable failure) {
+                lines.add("Could not read the boxes around the bar: " + failure);
+            }
+            return lines;
+        }
+
+        /** One box: its class, size, where the pill's top falls in it, and what in it can cut a child off. */
+        private static String describe(View view, float top) {
+            StringBuilder out = new StringBuilder(view.getClass().getSimpleName().isEmpty()
+                    ? view.getClass().getName() : view.getClass().getSimpleName());
+            out.append(' ').append(view.getWidth()).append('x').append(view.getHeight())
+                    .append(", the pill's top at ").append(Math.round(top));
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                if (group.getClipChildren()) out.append(", clips its children");
+                if (group.getClipToPadding() && group.getPaddingTop() > 0) {
+                    out.append(", clips to its top padding of ").append(group.getPaddingTop());
+                }
+            }
+            Rect clip = view.getClipBounds();
+            if (clip != null) out.append(", clip rectangle ").append(clip.toShortString());
+            if (view.getClipToOutline()) out.append(", clips to its outline");
+            if (view.getAlpha() < 1f) out.append(", opacity ").append(view.getAlpha());
+            if (view.getLayerType() != View.LAYER_TYPE_NONE) out.append(", own layer ").append(view.getLayerType());
+            if (view.getZ() != 0f) out.append(", z ").append(view.getZ());
+            if (view.getVisibility() != View.VISIBLE) out.append(", visibility ").append(view.getVisibility());
+            return out.toString();
+        }
+
+        /**
+         * The views in {@code group} drawn after {@code child} (later in order at the same height, or
+         * higher) that cover the strip the pill stands in above it, {@code top} being the pill's top in
+         * the group.
+         */
+        private static String drawnOver(ViewGroup group, View child, float top) {
+            float barTop = top + roomOver(child);
+            StringBuilder out = new StringBuilder();
+            int at = group.indexOfChild(child);
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View other = group.getChildAt(i);
+                if (other == child || other.getVisibility() != View.VISIBLE || other.getAlpha() == 0f) continue;
+                boolean after = other.getZ() > child.getZ() || other.getZ() == child.getZ() && i > at;
+                if (!after) continue;
+                float otherTop = other.getTop() + other.getTranslationY();
+                float otherBottom = other.getBottom() + other.getTranslationY();
+                if (otherBottom <= top || otherTop >= barTop) continue;
+                if (other.getRight() <= child.getLeft() || other.getLeft() >= child.getRight()) continue;
+                out.append(out.length() == 0 ? ", drawn over the pill's top: " : "; ")
+                        .append(other.getClass().getSimpleName()).append(' ')
+                        .append(other.getWidth()).append('x').append(other.getHeight());
+            }
+            return out.toString();
         }
     }
 

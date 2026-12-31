@@ -113,8 +113,14 @@ final class SettingsPageIndex {
          */
         static SearchResult member(Section section, String key, String member, String label,
                 String rowTitle, String category) {
+            return member(section, key, member, label, rowTitle, category, "");
+        }
+
+        /** A box or row inside another row, also found by {@code keywords} it never shows. */
+        static SearchResult member(Section section, String key, String member, String label,
+                String rowTitle, String category, String keywords) {
             return new SearchResult(section, key, member, label, rowTitle, category,
-                    label + " " + category, "");
+                    (label + " " + category + " " + keywords).trim(), "");
         }
 
         String displaySummary() {
@@ -340,6 +346,14 @@ final class SettingsPageIndex {
                 }
                 continue;
             }
+            if (preference instanceof BottomBarEditorPreference) {
+                for (Setting<?> setting : ((BottomBarEditorPreference) preference).settings()) {
+                    if (!rows.containsKey(setting.key)) {
+                        rows.put(setting.key, new SettingRow(preference.getTitle().toString(), page, null));
+                    }
+                }
+                continue;
+            }
             String key = preference.getKey();
             CharSequence title = preference.getTitle();
             if (key == null || title == null || title.length() == 0 || rows.containsKey(key)
@@ -384,6 +398,17 @@ final class SettingsPageIndex {
                 for (CharSequence choice : ((android.preference.ListPreference) preference).getEntries())
                     choices.append(choice).append(' ');
             }
+            // The buttons are only named inside the editor, and the row's summary has those on the bar.
+            // A row with a result of its own below isn't one of them, or it would be listed twice.
+            java.util.Map<String, BottomBarEditorPreference.Place> places = java.util.Collections.emptyMap();
+            if (preference instanceof BottomBarEditorPreference) {
+                places = ((BottomBarEditorPreference) preference).places();
+                java.util.Set<String> own = new java.util.HashSet<>();
+                for (BottomBarEditorPreference.Place place : places.values()) own.add(place.title);
+                for (String label : ((BottomBarEditorPreference) preference).labels()) {
+                    if (!own.contains(label)) choices.append(label).append(' ');
+                }
+            }
             SearchResult result = new SearchResult(
                     section,
                     preference.getKey(),
@@ -413,6 +438,13 @@ final class SettingsPageIndex {
                             ProfileTabChecklistPreference.memberKey(tab.key),
                             L10n.t(preference.getContext(), tab.label), title.toString(), categoryTitle));
                 }
+            }
+            // The bar's look, its tab menus and new-tab blocking moved into Modify bottom bar.
+            // Each is still found by its own name, and opening one opens the editor at its row.
+            for (java.util.Map.Entry<String, BottomBarEditorPreference.Place> place : places.entrySet()) {
+                results.add(SearchResult.member(section, preference.getKey(), place.getKey(),
+                        place.getValue().title, title.toString(), categoryTitle,
+                        place.getValue().says + " " + searchKeywords(preference.getContext(), place.getKey())));
             }
         }
     }
@@ -445,20 +477,44 @@ final class SettingsPageIndex {
      * page gets its old page's name here, so the name people remember still finds it. Each
      * alias needs a row in every l10n table.
      */
-    static final java.util.Map<String, String> SEARCH_ALIASES = java.util.Map.of(
-            BaseSettings.DEBUG.key, LOG_DIAGNOSTICS_KEYWORDS,
-            Settings.STOP_SEARCH_AUTOPLAY.key, "autoplay auto play",
-            Settings.PICTURE_IN_PICTURE.key, "picture in picture PiP",
-            Settings.HIDE_SEARCH_SUGGESTIONS.key, "search suggestions",
-            Settings.HIDE_INBOX_TAKO.key, "AI chat",
-            // Asked for as a new option by someone who had both (#776).
-            Settings.SEE_THROUGH_BOTTOM_BAR.key, TRANSPARENT_BAR_KEYWORDS,
-            Settings.PAGES_UNDER_BOTTOM_BAR.key, TRANSPARENT_BAR_KEYWORDS,
-            Settings.DOWNLOAD_ORIGINAL_PHOTOS.key, "save photos",
-            // The save button's switch sits with the other buttons on videos, on Feed screen, and
-            // people who call it the download button looked for it there in vain (#299).
-            Settings.DOWNLOAD_BUTTON.key, "download button",
-            Settings.STARTUP_MESSAGE.key, "dialog popup greeting");
+    static final java.util.Map<String, String> SEARCH_ALIASES = searchAliases();
+
+    /**
+     * The name of the patch that adds the battery governor's two rows (#828). Their descriptions
+     * stopped saying "battery", so someone who remembered the patch from Morphe Manager found
+     * neither switch.
+     */
+    static final String BATTERY_GOVERNOR_KEYWORDS = "Resource and battery governor, battery saver";
+
+    /** What the app icon's menu is called (#717): its row says "app icon", and "launcher" found only the other one. */
+    static final String LAUNCHER_KEYWORDS = "launcher shortcut, home screen shortcut";
+
+    private static java.util.Map<String, String> searchAliases() {
+        // More than Map.of takes.
+        java.util.Map<String, String> aliases = new java.util.HashMap<>();
+        aliases.put(BaseSettings.DEBUG.key, LOG_DIAGNOSTICS_KEYWORDS);
+        aliases.put(Settings.STOP_SEARCH_AUTOPLAY.key, "autoplay auto play");
+        aliases.put(Settings.PICTURE_IN_PICTURE.key, "picture in picture PiP");
+        aliases.put(Settings.HIDE_SEARCH_SUGGESTIONS.key, "search suggestions");
+        aliases.put(Settings.HIDE_INBOX_TAKO.key, "AI chat");
+        // Asked for as a new option by someone who had both (#776).
+        // These three moved into Modify bottom bar, which is found by the same words.
+        aliases.put(BottomBarEditorPreference.KEY, TRANSPARENT_BAR_KEYWORDS);
+        aliases.put(Settings.SEE_THROUGH_BOTTOM_BAR.key, TRANSPARENT_BAR_KEYWORDS);
+        aliases.put(Settings.PAGES_UNDER_BOTTOM_BAR.key, TRANSPARENT_BAR_KEYWORDS);
+        // Asked for as transparent bottom tabs that leave the videos where they are (#793).
+        aliases.put(Settings.FEED_VIDEOS_UNDER_BAR.key, TRANSPARENT_BAR_KEYWORDS);
+        aliases.put(Settings.DOWNLOAD_ORIGINAL_PHOTOS.key, "save photos");
+        // The save button's switch sits with the other buttons on videos, on Feed screen, and
+        // people who call it the download button looked for it there in vain (#299).
+        aliases.put(Settings.DOWNLOAD_BUTTON.key, "download button");
+        aliases.put(Settings.STARTUP_MESSAGE.key, "dialog popup greeting");
+        aliases.put(Settings.BLOCK_MOTION_SENSORS.key, BATTERY_GOVERNOR_KEYWORDS);
+        aliases.put(Settings.STOP_BENCHMARK_RUNS.key, BATTERY_GOVERNOR_KEYWORDS);
+        aliases.put(Settings.LAUNCHER_SAVED_COLLECTIONS.key, LAUNCHER_KEYWORDS);
+        aliases.put(Settings.HIDE_LAUNCHER_SHORTCUTS.key, LAUNCHER_KEYWORDS);
+        return java.util.Collections.unmodifiableMap(aliases);
+    }
 
     /** The red line under a switch TikTok can see, in English, which stays searchable beside its translation. */
     static final String TIKTOK_SEES_KEYWORDS = "TikTok can see this.";

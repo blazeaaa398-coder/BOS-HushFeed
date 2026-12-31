@@ -321,10 +321,12 @@ public final class SettingsBackup {
             operation.abort();
             throw error;
         }
-        // The proxy's sign-in never goes into a file, so the defaults above leave it out and it
-        // outlived every reset. Nothing can bring it back either: Undo reads a file too.
+        // The proxy's sign-in and the translation service's key (#852) never go into a file, so
+        // the defaults above leave them out and the proxy's outlived every reset. Nothing can
+        // bring them back either: Undo reads a file too.
         Settings.NETWORK_PROXY_USER.resetToDefault();
         Settings.NETWORK_PROXY_PASSWORD.resetToDefault();
+        Settings.COMMENT_TRANSLATION_KEY.resetToDefault();
     }
 
     /** @param undoCopy the text is the device's own undo copy, put back by {@link #undo}. */
@@ -805,7 +807,10 @@ public final class SettingsBackup {
         }
         absent -= migrateDownloadPath(values, updates);
         absent -= migrateCaptionWeight(values, updates);
+        absent -= migrateOnlyFullVideos(values, updates);
+        absent -= migrateVideoButtons(values, updates);
         absent -= migrateAdSplit(values, updates);
+        absent -= clearBottomBar(values, updates);
         List<DownloadDestination.Kind> keptFolders = holdRuleLists
                 ? keepUsableFolders(values, updates) : Collections.<DownloadDestination.Kind>emptyList();
         // Read against the phone as it is now, so it means something only before the restore.
@@ -939,6 +944,38 @@ public final class SettingsBackup {
     }
 
     /**
+     * A file from before Videos under the bar (#793) has the Only videos that fill the screen
+     * switch on and no choice, and restores to "shorter_stay", which is what that switch did.
+     *
+     * @return 1 when the file had no choice and this filled it in, so it isn't also counted as missing.
+     */
+    private static int migrateOnlyFullVideos(JSONObject values, Map<Setting<?>, Object> updates) {
+        if (!values.has(Settings.ONLY_FULL_VIDEOS_UNDER_BARS.key)
+                || !Boolean.TRUE.equals(updates.get(Settings.ONLY_FULL_VIDEOS_UNDER_BARS))
+                || !updates.containsKey(Settings.FEED_VIDEOS_UNDER_BAR)) return 0;
+        boolean filled = !values.has(Settings.FEED_VIDEOS_UNDER_BAR.key);
+        if (filled || "all".equals(updates.get(Settings.FEED_VIDEOS_UNDER_BAR))) {
+            updates.put(Settings.FEED_VIDEOS_UNDER_BAR, "shorter_stay");
+        }
+        updates.put(Settings.ONLY_FULL_VIDEOS_UNDER_BARS, false);
+        return filled ? 1 : 0;
+    }
+
+    /**
+     * Restores the retired bottom switch as Below the video, when it was on.
+     *
+     * @return how many missing settings this filled in, so they aren't also counted as missing.
+     */
+    private static int migrateVideoButtons(JSONObject values, Map<Setting<?>, Object> updates) {
+        if (!values.has(Settings.BOTTOM_VIDEO_ACTIONS.key)
+                || !Boolean.TRUE.equals(updates.get(Settings.BOTTOM_VIDEO_ACTIONS))) return 0;
+        updates.put(Settings.BOTTOM_VIDEO_ACTIONS, false);
+        if (values.has(Settings.VIDEO_BUTTONS_PLACE.key) || !updates.containsKey(Settings.VIDEO_BUTTONS_PLACE)) return 0;
+        updates.put(Settings.VIDEO_BUTTONS_PLACE, "below");
+        return 1;
+    }
+
+    /**
      * A file from before Remove feed ads was split (#718) names that switch and not the commission
      * one. There it stood for commission posts, paid partnerships and promotional music too, on
      * profiles as well, so the file restores to what it hid.
@@ -960,6 +997,19 @@ public final class SettingsBackup {
             updates.put(setting, hidden);
         }
         return filled;
+    }
+
+    /**
+     * A file from before Modify bottom bar has the switches it replaced. The bar arranged on this
+     * device goes, or a tab the file asks for could stay off.
+     *
+     * @return how many settings the file lacked and this filled in, so they aren't also counted as missing.
+     */
+    private static int clearBottomBar(JSONObject values, Map<Setting<?>, Object> updates) {
+        if (!values.has(Settings.DISCOVER_BOTTOM_TAB.key) || values.has(Settings.BOTTOM_BAR_ORDER.key)) return 0;
+        updates.put(Settings.BOTTOM_BAR_ORDER, Settings.BOTTOM_BAR_ORDER.defaultValue);
+        updates.put(Settings.BOTTOM_BAR_REMOVED, Settings.BOTTOM_BAR_REMOVED.defaultValue);
+        return 2;
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

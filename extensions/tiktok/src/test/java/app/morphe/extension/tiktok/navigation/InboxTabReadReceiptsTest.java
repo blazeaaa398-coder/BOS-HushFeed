@@ -21,6 +21,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
@@ -42,6 +43,7 @@ public class InboxTabReadReceiptsTest {
     private final List<String> toasts = new ArrayList<>();
 
     @Before public void setUp() {
+        Utils.setContext(RuntimeEnvironment.getApplication());
         HomeTabSettingsShortcut.resetForTests();
         ReflectionHelpers.setStaticField(SettingsStatus.class, "feedNavigationEnabled", true);
         ReflectionHelpers.setStaticField(SettingsStatus.class, "hideReadReceiptsEnabled", true);
@@ -58,14 +60,14 @@ public class InboxTabReadReceiptsTest {
         bar.addView(inbox, new FrameLayout.LayoutParams(216, 138));
         content.addView(bar, new FrameLayout.LayoutParams(-1, 138, Gravity.BOTTOM));
         activity.setContentView(content);
-        FeedVisibility.resolveForTests(activity.getPackageName(), "48.3.3:q7b", INBOX_ID);
+        FeedVisibility.resolveForTests(activity.getPackageName(), "48.4.2:qn0", INBOX_ID);
     }
 
     @After public void tearDown() {
         PausedProcess.set(false);
         Utils.setToastObserver(null);
         HomeTabSettingsShortcut.resetForTests();
-        FeedVisibility.resolveForTests(activity.getPackageName(), "48.3.3:q7b", 0);
+        FeedVisibility.resolveForTests(activity.getPackageName(), "48.4.2:qn0", 0);
         ReflectionHelpers.setStaticField(SettingsStatus.class, "feedNavigationEnabled", false);
         ReflectionHelpers.setStaticField(SettingsStatus.class, "hideReadReceiptsEnabled", false);
         Settings.INBOX_TAB_FLIPS_READ_RECEIPTS.resetToDefault();

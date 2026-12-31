@@ -9,6 +9,7 @@ import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.classDefByStrings
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import app.morphe.patches.tiktok.interaction.gesture.LANDSCAPE_CELL
 import app.morphe.patches.tiktok.interaction.sharesheet.resolveSharePanel
 import app.morphe.patches.tiktok.interaction.sharesheet.sharePanelRows
 import app.morphe.util.addInstruction
@@ -134,7 +135,7 @@ private fun ClassDef.controls(model: ClassDef): LandscapeHook {
         }) { "Full screen: the share button no longer restores the controls" }
     val create = methods.single { it.name == "onViewCreated" &&
         it.parameterTypes.map(CharSequence::toString) == listOf("Landroid/view/View;") }
-    // p0 and p1 are above v15 in 48.3.3. Four locals are free until the first instruction.
+    // p0 and p1 are above v15 in 48.4.2. Four locals are free until the first instruction.
     check(create.implementation!!.registerCount >= 6)
     return LandscapeHook(create) {
         it.addInstructions(0, """
@@ -144,6 +145,24 @@ private fun ClassDef.controls(model: ClassDef): LandscapeHook {
             const-string v3, "${show.name}"
             invoke-static {v0, v1, v2, v3}, $LANDSCAPE_CONTROLS->controls(Ljava/lang/Object;Landroid/view/View;Ljava/lang/String;Ljava/lang/String;)V
         """)
+    }
+}
+
+/** The clean-mode assem only exists when TikTok's landscape experiment turns it on, and on the
+ * S22 it was off, so the controls hook above never ran (#732). Then the cell runs its own
+ * controls, and binding, selecting and leaving a video all reset them to shown through one
+ * method, the only no-argument one reading both IS_LANDSCAPE_CLEAN and IS_NOT_CLEAN (48.4.2
+ * LLLFF). Clear display hides them again once that reset is done. */
+private fun ClassDef.controlsReset(): LandscapeHook {
+    val method = methods.singleOrNull { candidate ->
+        val fields = candidate.implementation?.instructions?.mapNotNull {
+            it.getReference<FieldReference>()?.name
+        }?.toSet() ?: emptySet()
+        candidate.returnType == "V" && candidate.parameterTypes.isEmpty() &&
+            fields.containsAll(listOf("IS_LANDSCAPE_CLEAN", "IS_NOT_CLEAN"))
+    } ?: throw PatchException("Full screen: expected one controls reset in $type")
+    return LandscapeHook(method) {
+        it.addInstruction(0, "invoke-static/range {p0 .. p0}, $LANDSCAPE_CONTROLS->controlsReset(Ljava/lang/Object;)V")
     }
 }
 
@@ -196,6 +215,7 @@ internal fun landscapeHooks(playable: MethodReference, panel: Method, lookup: (S
     lookup(FULL_SCREEN_ENTRANCE).entrance(),
     lookup(CLEAN).cleanMode(),
     lookup(CLEAN).controls(lookup(CLEAN_MODEL)),
+    lookup(LANDSCAPE_CELL).controlsReset(),
     lookup(lookup(FAVORITES).saveCallback()).confirmedSave(playable),
     LandscapeHook(panel) { mutable ->
         mutable.sharePanelRows().asReversed().forEach { row ->
@@ -208,7 +228,8 @@ internal fun landscapeHooks(playable: MethodReference, panel: Method, lookup: (S
 internal fun hookLandscapeControls(playable: MethodReference) {
     val panel = resolveSharePanel(classDefByStrings("share_panel_action"))
     for (hook in landscapeHooks(playable, panel) { classDefBy(it) } + landscapeDislikeHooks { classDefBy(it) } +
-        landscapeSignalHook { classDefBy(it) }) {
+        landscapeSignalHook { classDefBy(it) } +
+        landscapeHoldHooks(LandscapeLongPressFingerprint.originalClassDef, LandscapeLongPressFingerprint.originalMethod)) {
         hook.install(mutableClassDefBy(hook.method.definingClass).findMutableMethodOf(hook.method))
     }
 }

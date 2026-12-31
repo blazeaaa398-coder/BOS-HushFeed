@@ -41,8 +41,18 @@ jobs:
               assert by[name].get("use") is False, (name, by[name].get("use"))
           for name in ["Disable telemetry", "Block contact list access",
                        "Block installed app scanning", "Location access governor",
-                       "Device privacy guard"]:
+                       "Device privacy guard", "Decode videos at low priority"]:
               assert by[name].get("use") is True, (name, by[name].get("use"))
+          for name in ["Remove chosen permissions", "Skip sponsor reads"]:
+              assert by[name].get("use") is False, (name, by[name].get("use"))
+          assert d.get("version") == "v0.91.0", d.get("version")
+          versions = set()
+          for p in d["patches"]:
+              cp = p.get("compatiblePackages") or {}
+              if isinstance(cp, dict):
+                  versions |= set(cp.get("com.zhiliaoapp.musically") or [])
+          print("TikTok versions", versions)
+          assert "48.4.2" in versions and "48.3.3" not in versions, versions
           print("BOS defaults ok")
           PY
           ls -l patches/build/libs/*.mpp
@@ -56,5 +66,5 @@ jobs:
           test -n "$MPP"
           gh release create "v$VERSION" "$MPP" patches-list.json \
             --title "BOS HushFeed Patches v$VERSION" \
-            --notes "BOS fork of SysAdminDoc/hushfeed pinned to audited upstream v0.90.0 (TikTok 48.3.3 com.zhiliaoapp.musically only; TikTok Lite 47.8.2 patches included upstream but not allowlisted in the BOS bundle; Morphe Manager 2.12.0+). Doubtful patches default off: Account cleanup, Keep a streak going, Network proxy, Fix Spotify login, Feature Gate Lab, Diagnostic tools, Advanced downloads, Trust user certificates. Privacy in-app switches default on: disable analytics/telemetry, block contacts/installed apps/location/clipboard/advertising ID/motion sensors, stop AI profiling and search/watch history, ghost mode, hide read receipts. Hide VPN/root and WebView JS interfaces stay opt-in. WebDAV upload is opt-in inside Advanced downloads (default off): user-configured HTTPS folder only, credentials sealed with an AndroidKeyStore device key. New network/account features (creator watch/archive, DM media save, feed prefetch, picture translate/find song, disable QUIC) start off in-app. Unsigned by upstream key. Not device-tested." \
+            --notes "BOS fork of SysAdminDoc/HushFeed pinned to audited upstream v0.91.0 (TikTok 48.4.2 com.zhiliaoapp.musically only; Morphe Manager 2.13.0+; patcher 2.9.2). Doubtful patches default off: Account cleanup, Keep a streak going, Network proxy, Fix Spotify login, Feature Gate Lab, Diagnostic tools, Advanced downloads (incl. WebDAV), Trust user certificates. Remove chosen permissions and Skip sponsor reads also stay unselected upstream; new Decode videos at low priority is selected with its in-app switch off. Privacy in-app switches default on: disable analytics/telemetry, block contacts/installed apps/location/clipboard/advertising ID/motion sensors, stop AI profiling and search/watch history, ghost mode (incl. hide online status/live views), hide read receipts. Hide VPN/root stay opt-in. Comment translation service choice stays TikTok by default; DeepL/Google/OpenAI-compatible are opt-in with the reader's own key (sealed, excluded from backups; BOS also excludes the service/base-URL/model settings from backup import/export). WebDAV upload is opt-in inside Advanced downloads (default off): user-configured HTTPS folder only, credentials sealed with an AndroidKeyStore device key. Unsigned by upstream key. Not device-tested." \
             || gh release upload "v$VERSION" "$MPP" patches-list.json --clobber

@@ -113,6 +113,12 @@ public class FeedFilterPreferenceCategory extends ConditionalPreferenceCategory 
                 "Hide the fill-in videos TikTok sends to For You without picking them for you. When a whole batch is fill-in, only its first video stays so the feed doesn't run dry.",
                 Settings.HIDE_UNPERSONALIZED_FOR_YOU
         ));
+        addPreference(new TogglePreference(
+                context,
+                "Hide your own videos in For You",
+                "Your own posts that TikTok slips into For You stay out of it. Your profile, Following and posts you open from a link or a notification keep them.",
+                Settings.HIDE_OWN_FOR_YOU
+        ));
         if (full) {
             addPreference(new TogglePreference(
                     context,
@@ -341,6 +347,15 @@ public class FeedFilterPreferenceCategory extends ConditionalPreferenceCategory 
                     .withSamplePreview(app.morphe.extension.tiktok.settings.L10n.t("Sample caption to test"),
                             app.morphe.extension.tiktok.feedfilter.KeywordRulePreview.MAX_SAMPLE_CHARS,
                             app.morphe.extension.tiktok.feedfilter.KeywordRulePreview::result));
+            // Skip sponsor reads (#853), from its own optional patch: no list needed.
+            if (SettingsStatus.sponsorReadsEnabled) {
+                addPreference(new TogglePreference(context, "Skip sponsor reads",
+                        "Skips the part of a video where its English or Russian captions read out a "
+                                + "sponsor message or ask you to use a promo code or link, and shows Undo. "
+                                + "It works without Promo words. It can miss a read or skip the wrong part, "
+                                + "and a video without captions plays as usual.",
+                        Settings.SKIP_SPONSOR_READS));
+            }
         }
         addPreference(new InputTextPreference(context, "Only from these countries",
                 "Separate country codes with commas, like GB, IE. Videos posted from anywhere "

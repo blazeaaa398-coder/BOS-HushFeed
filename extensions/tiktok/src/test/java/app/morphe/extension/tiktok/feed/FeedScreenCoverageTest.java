@@ -99,7 +99,7 @@ public class FeedScreenCoverageTest {
      * after which its entry says YES, NO or NONE and it comes off this list.
      */
     static final Set<String> WAITING_FOR_A_DEVICE = Set.of(
-            "show_exact_counts", "hide_story_rings", "hide_live_ring", "hide_feed_search_button",
+            "show_exact_counts", "short_counts", "hide_story_rings", "hide_live_ring", "hide_feed_search_button",
             "hide_playlist_bar", "hide_event_badge", "hide_inserted_cards", "hide_share_guide",
             "caption_text_size", "caption_background", "keep_captions_clear_display", "caption_font_weight",
             "caption_bottom_offset", "caption_landscape_offset", "caption_clear_display_offset",
@@ -130,8 +130,10 @@ public class FeedScreenCoverageTest {
         }
         put("hide_feed_action_bar", YES, YES, NONE);
         // An opened video keeps its buttons in the rail.
-        put("bottom_video_actions", YES, Reach.NO, NONE, "on the main feed");
+        put("video_buttons_place", YES, Reach.NO, NONE, "on the main feed");
         put("touch_target_scale", YES, YES, NONE);
+        // The same walk as the size, on the same column (#784).
+        put("feed_button_shift", YES, YES, NONE);
         // The disc's turn hangs on two AB settings read once per launch, which the cover assem
         // of every cell asks, in either window (#68).
         put("spin_music_disc", YES, YES, NONE);
@@ -141,6 +143,7 @@ public class FeedScreenCoverageTest {
         // Formatters and model getters every screen reads; whether a LIVE room reads them too
         // is the open part.
         put("show_exact_counts", YES, YES, UNCHECKED);
+        put("short_counts", YES, YES, UNCHECKED);
         put("hide_story_rings", YES, YES, UNCHECKED);
         put("hide_live_ring", YES, YES, UNCHECKED);
         // Where the two ring switches reach (#351): the feed column and the comment sheet live in
@@ -369,43 +372,8 @@ public class FeedScreenCoverageTest {
                 "Videos you open from a profile or search keep their controls.");
         put("invisible_controls_fade_eye", YES, Reach.NO, NONE, "On the main feed");
         put("invisible_controls_keep_caption", YES, Reach.NO, NONE, "on the main feed");
-        // The tab bar belongs to the main feed; an opened video has none (#145).
-        put("see_through_bottom_bar", YES, NONE, NONE);
-        // How the video under that same bar is drawn (#232).
-        put("see_through_video_in_window", YES, NONE, NONE);
         // The band behind the search bar in the feed's cells, opened videos' included (#770).
         put("see_through_search_bar", YES, YES, NONE);
-        // The tab pages under that same bar (#436), Community's grid, profiles and the inbox: none
-        // of the three windows, whose feed it leaves where it is.
-        put("pages_under_bottom_bar", NONE, NONE, NONE);
-        // Where a short picture sits against that bar and a clear status bar (#582). An opened
-        // video has no tab bar, and its picture still fills under a see-through status bar.
-        put("only_full_videos_under_bars", YES, Reach.NO, NONE, "on the main feed");
-        // Only the look of that same bar (#124).
-        put("floating_bottom_bar", YES, NONE, NONE);
-        // And of that pill (#218).
-        put("liquid_glass_bottom_bar", YES, NONE, NONE);
-        // And of the lens inside it (#231).
-        put("glass_tab_lens", YES, NONE, NONE);
-        // And of the blur behind that pill (#231).
-        put("glass_video_blur", YES, NONE, NONE);
-        // And of the bent edge of that blur (#231).
-        put("glass_refraction", YES, NONE, NONE);
-        // And of that pill's lit rim (#573).
-        put("glass_edge_light", YES, NONE, NONE);
-        // And of that pill moving under a finger and with the feed's scroll (#573).
-        put("glass_bar_motion", YES, NONE, NONE);
-        // And of putting that bar away with its arrow (#766).
-        put("collapse_bottom_bar", YES, NONE, NONE);
-        // The line belongs to that bar as well (#777).
-        put("hide_bottom_bar_line", YES, NONE, NONE);
-        // The pill's height and blur strength, and the lens's slide and ticks.
-        put("glass_bar_height", YES, NONE, NONE);
-        put("glass_blur_strength", YES, NONE, NONE);
-        put("glass_tab_slide", YES, NONE, NONE);
-        put("glass_liquid_hold", YES, NONE, NONE);
-        put("glass_haptics", YES, NONE, NONE);
-        put("glass_haptic_style", YES, NONE, NONE);
         // The sheets open from a video in either window (#549). A LIVE room's share sheet is a TUX
         // sheet too, but its own comment and gift panels aren't hooked.
         // Both the bar and the sheets use the corner and opacity choices.
@@ -628,14 +596,14 @@ public class FeedScreenCoverageTest {
         int cellId = 0x7f0a1c01;
         Map<String, Integer> ids = new LinkedHashMap<>();
         ids.put("desc", 0x7f0a1c02);
-        ids.put("48.3.3:pq2", 0x7f0a1c03);
-        ids.put("48.3.3:n1g", 0x7f0a1c04);
-        ids.put("48.3.3:gwf", 0x7f0a1c05);
+        ids.put("48.4.2:q7k", 0x7f0a1c03);
+        ids.put("48.4.2:nlb", 0x7f0a1c04);
+        ids.put("48.4.2:hjo", 0x7f0a1c05);
         Map<BooleanSetting, String> switches = new LinkedHashMap<>();
         switches.put(Settings.HIDE_FEED_CAPTION, "desc");
-        switches.put(Settings.HIDE_FEED_MUSIC, "48.3.3:pq2");
-        switches.put(Settings.HIDE_FEED_ACTION_BAR, "48.3.3:n1g");
-        switches.put(Settings.HIDE_FEED_SURVEYS, "48.3.3:gwf");
+        switches.put(Settings.HIDE_FEED_MUSIC, "48.4.2:q7k");
+        switches.put(Settings.HIDE_FEED_ACTION_BAR, "48.4.2:nlb");
+        switches.put(Settings.HIDE_FEED_SURVEYS, "48.4.2:hjo");
         for (BooleanSetting setting : switches.keySet()) {
             Coverage coverage = TABLE.get(setting.key);
             assertNotNull(setting.key, coverage);
